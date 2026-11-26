@@ -11,7 +11,12 @@
     "db:seed": "tsx prisma/seed.ts",
     "seed:catalog": "npx tsx prisma/seed-catalog.ts",
     "db:clean": "tsx prisma/reset-clean.ts",
-    "db:reset": "prisma db push --force-reset && tsx prisma/seed.ts"
+    "seed:users": "tsx prisma/seed-users.ts",
+    "db:reset": "prisma db push --force-reset && tsx prisma/seed.ts",
+    "db:test:reset": "tsx prisma/seed-test.ts",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui",
+    "test:e2e:smoke": "playwright test --grep @smoke"
   },
   "dependencies": {
     "@prisma/client": "^6.6.0",
@@ -31,14 +36,19 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/postcss": "^4.1.4",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.14.1",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
+    "@vitest/coverage-v8": "^5.1.1",
+    "exceljs": "^4.4.0",
+    "pdf-lib": "^1.17.1",
     "prisma": "^6.6.0",
     "tailwindcss": "^4.1.4",
     "tsx": "^4.19.3",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.1"
   }
 }
