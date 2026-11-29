@@ -1,53 +1,55 @@
-import { NextRequest, NextResponse } from "next/server";
-import {
-  ROLE_META,
-  SESSION_COOKIE_NAME,
-  UserRole,
-  verifySessionToken,
-} from "@/lib/session-token";
-
-const PROTECTED_PREFIXES: { prefix: string; allowedRoles: UserRole[] }[] = [
-  { prefix: "/quan-ly", allowedRoles: ["MANAGER"] },
-  { prefix: "/le-tan", allowedRoles: ["RECEPTIONIST", "MANAGER"] },
-  { prefix: "/bac-si", allowedRoles: ["DOCTOR", "MANAGER"] },
-  { prefix: "/tai-khoan", allowedRoles: ["CUSTOMER", "MANAGER", "RECEPTIONIST", "DOCTOR"] },
-  { prefix: "/in", allowedRoles: ["CUSTOMER", "MANAGER", "RECEPTIONIST", "DOCTOR"] },
-];
+import { createServerClient } from '@supabase/ssr'
+import { NextResponse, type NextRequest } from 'next/server'
 
 export async function middleware(request: NextRequest) {
-  const { pathname } = request.nextUrl;
+  let supabaseResponse = NextResponse.next({ request })
 
-  const matchedRule = PROTECTED_PREFIXES.find((rule) =>
-    pathname.startsWith(rule.prefix)
-  );
+  const supabase = createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        getAll() {
+          return request.cookies.getAll()
+        },
+        setAll(cookiesToSet) {
+          cookiesToSet.forEach(({ name, value }) =>
+            request.cookies.set(name, value)
+          )
+          supabaseResponse = NextResponse.next({ request })
+          cookiesToSet.forEach(({ name, value, options }) =>
+            supabaseResponse.cookies.set(name, value, options)
+          )
+        },
+      },
+    }
+  )
 
-  if (!matchedRule) {
-    return NextResponse.next();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+
+  const { pathname } = request.nextUrl
+
+  // 1. Bảo vệ các route yêu cầu đăng nhập (ví dụ /dashboard)
+  if (!user && pathname.startsWith('/dashboard')) {
+    const url = request.nextUrl.clone()
+    url.pathname = '/login'
+    return NextResponse.redirect(url)
   }
 
-  const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (!token) {
-    const loginUrl = new URL("/dang-nhap", request.url);
-    loginUrl.searchParams.set("redirect", pathname);
-    return NextResponse.redirect(loginUrl);
+  // 2. Nếu đã đăng nhập thì tự động đẩy khỏi trang /login và /register
+  if (user && (pathname === '/login' || pathname === '/register')) {
+    const url = request.nextUrl.clone()
+    url.pathname = '/dashboard'
+    return NextResponse.redirect(url)
   }
 
-  const session = await verifySessionToken(token);
-  if (!session) {
-    const loginUrl = new URL("/dang-nhap", request.url);
-    return NextResponse.redirect(loginUrl);
-  }
-
-  if (!matchedRule.allowedRoles.includes(session.role)) {
-    const fallbackPath = ROLE_META[session.role]?.dashboardPath || "/";
-    const redirectUrl = new URL(fallbackPath, request.url);
-    redirectUrl.searchParams.set("notice", "khong-du-quyen");
-    return NextResponse.redirect(redirectUrl);
-  }
-
-  return NextResponse.next();
+  return supabaseResponse
 }
 
 export const config = {
-  matcher: ["/quan-ly/:path*", "/le-tan/:path*", "/bac-si/:path*", "/tai-khoan/:path*", "/in/:path*"],
-};
+  matcher: [
+    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+  ],
+}

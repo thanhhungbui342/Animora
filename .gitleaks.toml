@@ -1,0 +1,14 @@
+title = "ANIMORA Gitleaks Config (SEC-PQ20)"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow test/example environment templates with non-secret placeholder values"
+paths = [
+  '''^\.env\.example$''',
+  '''^\.env\.test$''',
+  '''^playwright\.config\.ts$''',
+  '''^e2e/''',
+  '''^prisma/seed.*\.ts$''',
+]

@@ -1,0 +1,3529 @@
+﻿
+
+=== FILE: src\components\booking\BookingClient.tsx ===
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  CalendarPlus,
+  Clock,
+  CheckCircle2,
+  Plus,
+  Trash2,
+  UserCheck,
+  UserRound,
+  Sparkles,
+  Stethoscope,
+  AlertCircle,
+  Mail,
+} from "lucide-react";
+import type { SessionPayload } from "@/lib/auth";
+import { formatSpecies, formatVnd } from "@/lib/format";
+
+interface PetOption {
+  id: string;
+  name: string;
+  species: string;
+  breed: string | null;
+}
+
+interface ServiceOption {
+  id: string;
+  name: string;
+  category: string;
+  price: number;
+  durationMinutes: number;
+}
+
+interface DoctorOption {
+  id: string;
+  fullName: string;
+  title: string | null;
+  specialty: string | null;
+  workStatus: string;
+}
+
+interface SlotItem {
+  time: string;
+  available: boolean;
+  availableDoctorIds: string[];
+  reason?: string;
+}
+
+interface PetDraft {
+  key: string;
+  petId?: string;
+  guestPetName: string;
+  guestPetSpecies: string;
+  guestPetBreed: string;
+  guestPetNote: string;
+  serviceIds: string[];
+}
+
+function getTodayLocal(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate()
+  ).padStart(2, "0")}`;
+}
+
+export function BookingClient({
+  session,
+  customerInfo,
+  customerPets,
+  services,
+  doctors,
+  initialServiceId,
+}: {
+  session: SessionPayload | null;
+  customerInfo: { fullName: string; phone: string | null; email: string } | null;
+  customerPets: PetOption[];
+  services: ServiceOption[];
+  doctors: DoctorOption[];
+  initialServiceId?: string;
+}) {
+  const defaultServiceId = initialServiceId || services[0]?.id;
+  const [mode, setMode] = useState<"MEMBER" | "GUEST">(
+    session && customerPets.length > 0 ? "MEMBER" : "GUEST"
+  );
+  const [bookingDate, setBookingDate] = useState(getTodayLocal());
+  const [selectedDoctorId, setSelectedDoctorId] = useState<string>("AUTO");
+  const [selectedTime, setSelectedTime] = useState<string>("");
+  const [notes, setNotes] = useState("");
+
+  // Thông tin khách vãng lai (Rule 3: không lưu vào bảng User/Pet)
+  const [guestName, setGuestName] = useState(customerInfo?.fullName || "");
+  const [guestPhone, setGuestPhone] = useState(customerInfo?.phone || "");
+  const [guestEmail, setGuestEmail] = useState(customerInfo?.email || "");
+
+  // Danh sách thú cưng đặt trong cùng 1 phiếu (cho phép nhiều thú cưng)
+  const [petDrafts, setPetDrafts] = useState<PetDraft[]>(() => {
+    if (session && customerPets.length > 0) {
+      return [
+        {
+          key: "pet-1",
+          petId: customerPets[0].id,
+          guestPetName: "",
+          guestPetSpecies: "DOG",
+          guestPetBreed: "",
+          guestPetNote: "",
+          serviceIds: defaultServiceId ? [defaultServiceId] : [],
+        },
+      ];
+    }
+    return [
+      {
+        key: "pet-1",
+        guestPetName: "",
+        guestPetSpecies: "DOG",
+        guestPetBreed: "",
+        guestPetNote: "",
+        serviceIds: defaultServiceId ? [defaultServiceId] : [],
+      },
+    ];
+  });
+
+  const handleSwitchMode = (nextMode: "MEMBER" | "GUEST") => {
+    setMode(nextMode);
+    if (nextMode === "MEMBER" && customerPets.length > 0) {
+      setPetDrafts((prev) =>
+        prev.map((d, idx) => ({
+          ...d,
+          petId: d.petId || customerPets[idx % customerPets.length].id,
+        }))
+      );
+    }
+  };
+
+  const [slots, setSlots] = useState<SlotItem[]>([]);
+  const [lunchEnabled, setLunchEnabled] = useState(false);
+  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmed, setConfirmed] = useState<{
+    bookingCode: string;
+    bookingDate: string;
+    startTime: string;
+    endTime: string;
+    doctorName: string;
+    autoAssigned: boolean;
+    emailSimulation: string;
+    isGuest: boolean;
+  } | null>(null);
+
+  const serviceById = useMemo(
+    () => new Map(services.map((s) => [s.id, s])),
+    [services]
+  );
+
+  // Tổng thời lượng ước tính cộng dồn để khóa kín các ô 30 phút liên tiếp
+  const { totalDuration, lockedDuration, totalEstimatedPrice } = useMemo(() => {
+    let dur = 0;
+    let price = 0;
+    for (const p of petDrafts) {
+      for (const sid of p.serviceIds) {
+        const srv = serviceById.get(sid);
+        if (srv) {
+          dur += srv.durationMinutes;
+          price += srv.price;
+        }
+      }
+    }
+    const locked = Math.max(30, Math.ceil((dur || 30) / 30) * 30);
+    return {
+      totalDuration: dur,
+      lockedDuration: locked,
+      totalEstimatedPrice: price,
+    };
+  }, [petDrafts, serviceById]);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingSlots(true);
+    setSelectedTime("");
+    fetch(
+      `/api/booking/availability?date=${encodeURIComponent(
+        bookingDate
+      )}&duration=${lockedDuration}&doctorId=${encodeURIComponent(selectedDoctorId)}`
+    )
+      .then((r) => r.json())
+      .then((data) => {
+        if (!active) return;
+        setSlots(data.slots || []);
+        setLunchEnabled(Boolean(data.lunchBreakEnabled));
+      })
+      .catch(() => {
+        if (active) setSlots([]);
+      })
+      .finally(() => {
+        if (active) setLoadingSlots(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [bookingDate, lockedDuration, selectedDoctorId]);
+
+  const addPetRow = () => {
+    const nextIdx = petDrafts.length + 1;
+    const unusedPet = customerPets.find(
+      (cp) => !petDrafts.some((d) => d.petId === cp.id)
+    );
+    setPetDrafts((prev) => [
+      ...prev,
+      {
+        key: `pet-${Date.now()}-${nextIdx}`,
+        petId: mode === "MEMBER" ? unusedPet?.id || customerPets[0]?.id : undefined,
+        guestPetName: "",
+        guestPetSpecies: "CAT",
+        guestPetBreed: "",
+        guestPetNote: "",
+        serviceIds: services[0] ? [services[0].id] : [],
+      },
+    ]);
+  };
+
+  const removePetRow = (key: string) => {
+    if (petDrafts.length <= 1) return;
+    setPetDrafts((prev) => prev.filter((p) => p.key !== key));
+  };
+
+  const toggleServiceForPet = (petKey: string, serviceId: string) => {
+    setPetDrafts((prev) =>
+      prev.map((p) => {
+        if (p.key !== petKey) return p;
+        const exists = p.serviceIds.includes(serviceId);
+        return {
+          ...p,
+          serviceIds: exists
+            ? p.serviceIds.filter((id) => id !== serviceId)
+            : [...p.serviceIds, serviceId],
+        };
+      })
+    );
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    if (!selectedTime) {
+      setError("Vui lòng chọn một khung giờ còn trống.");
+      return;
+    }
+
+    if (mode === "GUEST" && (!guestName.trim() || !guestPhone.trim())) {
+      setError("Vui lòng nhập Họ tên và Số điện thoại liên hệ.");
+      return;
+    }
+
+    for (const p of petDrafts) {
+      if (p.serviceIds.length === 0) {
+        setError("Mỗi thú cưng cần chọn ít nhất 1 dịch vụ.");
+        return;
+      }
+      if (mode === "GUEST" && !p.guestPetName.trim()) {
+        setError("Vui lòng nhập tên thú cưng cho từng bé.");
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/bookings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          forceGuest: mode === "GUEST",
+          bookingDate,
+          startTime: selectedTime,
+          doctorId: selectedDoctorId,
+          notes,
+          guestName,
+          guestPhone,
+          guestEmail,
+          pets: petDrafts.map((p) => ({
+            petId: mode === "MEMBER" ? p.petId : undefined,
+            guestPetName: mode === "GUEST" ? p.guestPetName : undefined,
+            guestPetSpecies: mode === "GUEST" ? p.guestPetSpecies : undefined,
+            guestPetBreed: mode === "GUEST" ? p.guestPetBreed : undefined,
+            guestPetNote: mode === "GUEST" ? p.guestPetNote : undefined,
+            serviceIds: p.serviceIds,
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Không thể đặt lịch. Vui lòng thử lại.");
+        setSubmitting(false);
+        return;
+      }
+
+      setConfirmed({
+        bookingCode: data.booking.bookingCode,
+        bookingDate: data.booking.bookingDate,
+        startTime: data.booking.startTime,
+        endTime: data.booking.endTime,
+        doctorName: data.booking.doctor?.fullName || "Bác sĩ trực phòng khám",
+        autoAssigned: Boolean(data.booking.autoAssigned),
+        emailSimulation: data.emailSimulation,
+        isGuest: Boolean(data.booking.isGuest),
+      });
+    } catch {
+      setError("Lỗi kết nối máy chủ. Vui lòng thử lại.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (confirmed) {
+    return (
+      <div className="mx-auto max-w-2xl rounded-3xl border border-[#0F766E]/20 bg-white p-10 shadow-lg">
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+          <CheckCircle2 className="h-9 w-9" />
+        </div>
+        <h1 className="mt-5 text-3xl font-extrabold text-[#132A2E]">
+          Đặt lịch thành công! (Không cần đặt cọc)
+        </h1>
+        <p className="mt-2 text-sm text-[#476268]">
+          Phòng khám Thú y ANIMORA đã khóa kín khung giờ liên tiếp cho thú cưng của bạn.
+        </p>
+
+        <div className="mt-6 rounded-2xl border border-[#0F766E]/20 bg-[#FAF9F6] p-6">
+          <div className="flex items-center justify-between border-b border-[#132A2E]/10 pb-4">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#476268]">
+              Mã đặt lịch của bạn
+            </span>
+            <span className="rounded-xl bg-[#0F766E] px-4 py-1.5 font-mono text-xl font-extrabold text-white">
+              {confirmed.bookingCode}
+            </span>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-4 text-sm">
+            <div>
+              <p className="text-xs text-[#476268]">Ngày & Khung giờ</p>
+              <p className="font-bold text-[#132A2E]">
+                {confirmed.bookingDate} • {confirmed.startTime} – {confirmed.endTime}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-[#476268]">Bác sĩ phụ trách</p>
+              <p className="font-bold text-[#0F766E]">
+                {confirmed.doctorName}{" "}
+                {confirmed.autoAssigned && (
+                  <span className="text-xs font-normal text-[#476268]">
+                    (Tự động phân công)
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+          <Mail className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+          <div>
+            <p className="font-bold">Thông báo xác nhận Email (Mô phỏng)</p>
+            <p className="mt-0.5 text-xs leading-relaxed">{confirmed.emailSimulation}</p>
+          </div>
+        </div>
+
+        <div className="mt-7 flex flex-wrap gap-3">
+          <Link
+            href={`/tra-cuu?code=${confirmed.bookingCode}`}
+            className="inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#0B5D56]"
+          >
+            Tra cứu / Hủy lịch với mã này
+          </Link>
+          {session && (
+            <Link
+              href="/tai-khoan"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#0F766E]/25 bg-white px-5 py-3 text-sm font-bold text-[#0F766E] transition hover:bg-[#0F766E]/5"
+            >
+              Về khu vực Khách hàng
+            </Link>
+          )}
+          <button
+            onClick={() => setConfirmed(null)}
+            className="rounded-xl border border-[#132A2E]/15 px-5 py-3 text-sm font-semibold text-[#476268] hover:bg-slate-50"
+          >
+            Đặt thêm lịch mới
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="grid grid-cols-12 gap-8">
+      {/* Cột trái 8 cột: Biểu mẫu đặt lịch */}
+      <div className="col-span-8 space-y-6">
+        <div className="rounded-3xl border border-[#0F766E]/15 bg-white p-8 shadow-sm">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F97316]/12 px-3 py-1 text-xs font-bold text-[#F97316]">
+                <CalendarPlus className="h-3.5 w-3.5" />
+                Đặt lịch trực tuyến • Miễn phí • Không đặt cọc
+              </span>
+              <h1 className="mt-2.5 text-3xl font-extrabold text-[#132A2E]">
+                Đặt lịch Khám bệnh & Spa Thú cưng
+              </h1>
+              <p className="mt-1 text-sm text-[#476268]">
+                Mở cửa 07:00 – 20:00 mỗi ngày. Hỗ trợ đặt nhiều thú cưng trong cùng 1 phiếu và tự động cộng dồn thời lượng.
+              </p>
+            </div>
+          </div>
+
+          {/* Chế độ Thành viên / Khách vãng lai */}
+          <div className="mt-6 grid grid-cols-2 gap-3 rounded-2xl bg-[#FAF9F6] p-1.5">
+            <button
+              type="button"
+              onClick={() => handleSwitchMode("MEMBER")}
+              disabled={!session || customerPets.length === 0}
+              className={`flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold transition ${
+                mode === "MEMBER"
+                  ? "bg-[#0F766E] text-white shadow-sm"
+                  : "text-[#476268] hover:text-[#132A2E] disabled:opacity-45"
+              }`}
+            >
+              <UserCheck className="h-4 w-4" />
+              {session
+                ? customerPets.length > 0
+                  ? `Đặt bằng hồ sơ thành viên (${customerPets.length} bé)`
+                  : "Thành viên (chưa có thú cưng trong sổ)"
+                : "Khách thành viên (vui lòng đăng nhập)"}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchMode("GUEST")}
+              className={`flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold transition ${
+                mode === "GUEST"
+                  ? "bg-[#F97316] text-white shadow-sm"
+                  : "text-[#476268] hover:text-[#132A2E]"
+              }`}
+            >
+              <UserRound className="h-4 w-4" />
+              Đặt nhanh Khách vãng lai (Không cần tài khoản)
+            </button>
+          </div>
+
+          {session && customerPets.length === 0 && (
+            <div className="mt-4 flex items-center justify-between rounded-2xl border border-[#0F766E]/20 bg-[#0F766E]/6 px-4 py-3 text-xs text-[#132A2E]">
+              <span>
+                Tài khoản của bạn chưa có hồ sơ thú cưng. Thêm thú cưng để lưu sổ bệnh án điện tử tự động!
+              </span>
+              <Link
+                href="/tai-khoan"
+                className="shrink-0 rounded-lg bg-[#0F766E] px-3 py-1.5 font-bold text-white hover:bg-[#0B5D56]"
+              >
+                + Thêm thú cưng ngay
+              </Link>
+            </div>
+          )}
+
+          {mode === "GUEST" && (
+            <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-950">
+              <strong>Chính sách Khách vãng lai:</strong> Thông tin của bạn chỉ đính kèm tạm thời trên Phiếu đặt lịch và Hóa đơn lượt này, <strong>không</strong> lưu vào sổ Hồ sơ Khách hàng cố định. Đặt xong bạn sẽ nhận Mã đặt lịch (ví dụ <code className="font-bold">ANM-8492</code>) để tự hủy bất cứ lúc nào.
+            </div>
+          )}
+
+          {mode === "GUEST" && (
+            <div className="mt-5 grid grid-cols-3 gap-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-[#132A2E]">
+                  Họ tên chủ nuôi *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  placeholder="VD: Nguyễn Văn A"
+                  className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm outline-none focus:border-[#0F766E]"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-[#132A2E]">
+                  Số điện thoại (để tra cứu/hủy) *
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={guestPhone}
+                  onChange={(e) => setGuestPhone(e.target.value)}
+                  placeholder="VD: 0909888777"
+                  className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm outline-none focus:border-[#0F766E]"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-[#132A2E]">
+                  Email nhận xác nhận (không bắt buộc)
+                </label>
+                <input
+                  type="email"
+                  value={guestEmail}
+                  onChange={(e) => setGuestEmail(e.target.value)}
+                  placeholder="email@gmail.com"
+                  className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm outline-none focus:border-[#0F766E]"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Bước 2: Chọn 1 hoặc nhiều thú cưng & Dịch vụ */}
+        <div className="rounded-3xl border border-[#0F766E]/15 bg-white p-8 shadow-sm">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-xl font-extrabold text-[#132A2E]">
+                1. Chọn Thú cưng & Dịch vụ (1 giá cố định)
+              </h2>
+              <p className="text-xs text-[#476268]">
+                Có thể thêm nhiều thú cưng trong cùng 1 phiếu đặt lịch. Hệ thống tự cộng dồn thời lượng.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={addPetRow}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#0F766E]/30 bg-[#0F766E]/5 px-4 py-2 text-xs font-bold text-[#0F766E] transition hover:bg-[#0F766E] hover:text-white"
+            >
+              <Plus className="h-4 w-4" />
+              Thêm thú cưng vào phiếu
+            </button>
+          </div>
+
+          <div className="mt-5 space-y-5">
+            {petDrafts.map((draft, idx) => (
+              <div
+                key={draft.key}
+                className="rounded-2xl border border-[#132A2E]/12 bg-[#FAF9F6] p-5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-extrabold text-[#0F766E]">
+                    Thú cưng #{idx + 1}
+                  </span>
+                  {petDrafts.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => removePetRow(draft.key)}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-rose-600 hover:underline"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Bỏ bé này
+                    </button>
+                  )}
+                </div>
+
+                {mode === "MEMBER" ? (
+                  <div className="mt-3">
+                    <label className="mb-1 block text-xs font-bold text-[#132A2E]">
+                      Chọn bé từ hồ sơ của bạn
+                    </label>
+                    <select
+                      value={draft.petId || ""}
+                      onChange={(e) =>
+                        setPetDrafts((prev) =>
+                          prev.map((p) =>
+                            p.key === draft.key ? { ...p, petId: e.target.value } : p
+                          )
+                        )
+                      }
+                      className="w-full rounded-xl border border-[#132A2E]/15 bg-white px-3.5 py-2.5 text-sm font-semibold outline-none focus:border-[#0F766E]"
+                    >
+                      {customerPets.map((cp) => (
+                        <option key={cp.id} value={cp.id}>
+                          {cp.name} ({formatSpecies(cp.species)}
+                          {cp.breed ? ` • ${cp.breed}` : ""})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="mt-3 grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#132A2E]">
+                        Tên thú cưng *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={draft.guestPetName}
+                        onChange={(e) =>
+                          setPetDrafts((prev) =>
+                            prev.map((p) =>
+                              p.key === draft.key
+                                ? { ...p, guestPetName: e.target.value }
+                                : p
+                            )
+                          )
+                        }
+                        placeholder="VD: Cà Phê"
+                        className="w-full rounded-xl border border-[#132A2E]/15 bg-white px-3 py-2 text-sm outline-none focus:border-[#0F766E]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#132A2E]">
+                        Loài
+                      </label>
+                      <select
+                        value={draft.guestPetSpecies}
+                        onChange={(e) =>
+                          setPetDrafts((prev) =>
+                            prev.map((p) =>
+                              p.key === draft.key
+                                ? { ...p, guestPetSpecies: e.target.value }
+                                : p
+                            )
+                          )
+                        }
+                        className="w-full rounded-xl border border-[#132A2E]/15 bg-white px-3 py-2 text-sm outline-none focus:border-[#0F766E]"
+                      >
+                        <option value="DOG">Chó</option>
+                        <option value="CAT">Mèo</option>
+                        <option value="OTHER">Khác</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#132A2E]">
+                        Giống (tùy chọn)
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.guestPetBreed}
+                        onChange={(e) =>
+                          setPetDrafts((prev) =>
+                            prev.map((p) =>
+                              p.key === draft.key
+                                ? { ...p, guestPetBreed: e.target.value }
+                                : p
+                            )
+                          )
+                        }
+                        placeholder="VD: Poodle / Mèo Anh"
+                        className="w-full rounded-xl border border-[#132A2E]/15 bg-white px-3 py-2 text-sm outline-none focus:border-[#0F766E]"
+                      />
+                    </div>
+                    <div className="col-span-3">
+                      <label className="mb-1 block text-xs font-bold text-[#132A2E]">
+                        Ghi chú tình trạng / tuổi bé (tùy chọn)
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.guestPetNote}
+                        onChange={(e) =>
+                          setPetDrafts((prev) =>
+                            prev.map((p) =>
+                              p.key === draft.key
+                                ? { ...p, guestPetNote: e.target.value }
+                                : p
+                            )
+                          )
+                        }
+                        placeholder="VD: 2 tuổi, nặng khoảng 4kg, hơi nhát người lạ..."
+                        className="w-full rounded-xl border border-[#132A2E]/15 bg-white px-3 py-2 text-sm outline-none focus:border-[#0F766E]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Chọn dịch vụ cho thú cưng này */}
+                <div className="mt-4">
+                  <p className="mb-2 text-xs font-bold text-[#132A2E]">
+                    Chọn dịch vụ cho bé này:
+                  </p>
+                  {services.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#0F766E]/25 bg-white p-5 text-center text-xs text-[#476268]">
+                      <p className="font-bold text-[#132A2E]">
+                        Chưa có dữ liệu dịch vụ đang mở đặt lịch
+                      </p>
+                      <p className="mt-1">
+                        Quản lý vui lòng thêm mới dịch vụ trong trang Quản trị (mục CMS).
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {services.map((srv) => {
+                        const checked = draft.serviceIds.includes(srv.id);
+                        return (
+                          <button
+                            key={srv.id}
+                            type="button"
+                            onClick={() => toggleServiceForPet(draft.key, srv.id)}
+                            className={`flex items-start justify-between gap-2 rounded-xl border p-3 text-left transition ${
+                              checked
+                                ? "border-[#0F766E] bg-[#0F766E]/8"
+                                : "border-[#132A2E]/10 bg-white hover:border-[#0F766E]/40"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                {srv.category === "MEDICAL" ? (
+                                  <Stethoscope className="h-3.5 w-3.5 shrink-0 text-[#0F766E]" />
+                                ) : (
+                                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
+                                )}
+                                <span className="truncate text-xs font-bold text-[#132A2E]">
+                                  {srv.name}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-[11px] text-[#476268]">
+                                {srv.durationMinutes} phút • {formatVnd(srv.price)}
+                              </p>
+                            </div>
+                            <span
+                              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] font-bold ${
+                                checked
+                                  ? "border-[#0F766E] bg-[#0F766E] text-white"
+                                  : "border-slate-300 bg-white"
+                              }`}
+                            >
+                              {checked ? "✓" : ""}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Bước 3: Chọn Ngày, Bác sĩ & Khung giờ 30 phút */}
+        <div className="rounded-3xl border border-[#0F766E]/15 bg-white p-8 shadow-sm">
+          <h2 className="text-xl font-extrabold text-[#132A2E]">
+            2. Chọn Ngày, Bác sĩ & Khung giờ (07:00 – 20:00)
+          </h2>
+
+          <div className="mt-5 grid grid-cols-2 gap-4">
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-[#132A2E]">
+                Ngày hẹn khám
+              </label>
+              <input
+                type="date"
+                value={bookingDate}
+                min={getTodayLocal()}
+                onChange={(e) => setBookingDate(e.target.value)}
+                className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-4 py-2.5 text-sm font-semibold outline-none focus:border-[#0F766E]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-[#132A2E]">
+                Chọn Bác sĩ (hoặc để Phòng khám tự phân công)
+              </label>
+              <select
+                value={selectedDoctorId}
+                onChange={(e) => setSelectedDoctorId(e.target.value)}
+                className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-4 py-2.5 text-sm font-semibold outline-none focus:border-[#0F766E]"
+              >
+                <option value="AUTO">
+                  Phòng khám tự phân công (ưu tiên bác sĩ ít lịch nhất)
+                </option>
+                {doctors.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.fullName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {lunchEnabled && (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-800">
+              Lưu ý: Phòng khám hiện đang bật khung giờ nghỉ trưa (12:00 – 13:30), các ô giờ trưa được tạm khóa.
+            </div>
+          )}
+
+          <div className="mt-5">
+            <div className="mb-2.5 flex items-center justify-between">
+              <span className="text-xs font-bold text-[#132A2E]">
+                Chọn khung giờ bắt đầu (hệ thống tự khóa kín {lockedDuration} phút liên tiếp):
+              </span>
+              <span className="text-xs text-[#476268]">
+                {loadingSlots ? "Đang kiểm tra lịch trống..." : "Màu xanh = Còn trống"}
+              </span>
+            </div>
+
+            {doctors.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-[#0F766E]/25 bg-[#FAF9F6] p-6 text-center text-xs text-[#476268]">
+                <p className="font-bold text-[#132A2E]">
+                  Chưa có Bác sĩ trực khả dụng trong hệ thống
+                </p>
+                <p className="mt-1">
+                  Quản lý vui lòng thêm tài khoản Bác sĩ trong trang Quản trị để mở khung giờ đặt lịch trực tuyến.
+                </p>
+              </div>
+            ) : !loadingSlots && slots.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-[#0F766E]/25 bg-[#FAF9F6] p-6 text-center text-xs text-[#476268]">
+                Chưa có khung giờ nào khả dụng cho ngày đã chọn.
+              </div>
+            ) : (
+              <div className="grid grid-cols-6 gap-2.5">
+                {slots.map((slot) => {
+                  const isSelected = selectedTime === slot.time;
+                  return (
+                    <button
+                      key={slot.time}
+                      type="button"
+                      disabled={!slot.available}
+                      onClick={() => setSelectedTime(slot.time)}
+                      title={slot.reason || "Còn trống"}
+                      className={`rounded-xl border px-3 py-2.5 text-sm font-bold transition ${
+                        isSelected
+                          ? "border-[#F97316] bg-[#F97316] text-white shadow-md"
+                          : slot.available
+                          ? "border-[#0F766E]/25 bg-white text-[#132A2E] hover:border-[#0F766E] hover:bg-[#0F766E]/8"
+                          : "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through"
+                      }`}
+                    >
+                      {slot.time}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-5">
+            <label className="mb-1.5 block text-xs font-bold text-[#132A2E]">
+              Ghi chú triệu chứng hoặc yêu cầu đặc biệt (tùy chọn)
+            </label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="VD: Bé hơi nhát người lạ, hoặc bé bị ho nhẹ 2 ngày nay..."
+              className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-4 py-2.5 text-sm outline-none focus:border-[#0F766E]"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Cột phải 4 cột: Tóm tắt phiếu đặt lịch */}
+      <div className="col-span-4">
+        <div className="sticky top-28 rounded-3xl border border-[#0F766E]/20 bg-white p-7 shadow-lg">
+          <h3 className="text-lg font-extrabold text-[#132A2E]">
+            Tóm tắt Phiếu đặt lịch
+          </h3>
+
+          <div className="mt-4 space-y-3 border-y border-[#132A2E]/10 py-4 text-sm">
+            <div className="flex justify-between">
+              <span className="text-[#476268]">Số lượng thú cưng</span>
+              <span className="font-bold">{petDrafts.length} bé</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#476268]">Tổng thời lượng khóa lịch</span>
+              <span className="inline-flex items-center gap-1 font-bold text-[#0F766E]">
+                <Clock className="h-4 w-4" />
+                {lockedDuration} phút ({lockedDuration / 30} ô liên tiếp)
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#476268]">Ngày & Giờ chọn</span>
+              <span className="font-bold">
+                {bookingDate} • {selectedTime || "Chưa chọn"}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#476268]">Bác sĩ</span>
+              <span className="font-bold text-right">
+                {selectedDoctorId === "AUTO"
+                  ? "Phòng khám tự phân công"
+                  : doctors.find((d) => d.id === selectedDoctorId)?.fullName}
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-4 flex items-baseline justify-between">
+            <span className="text-sm font-bold text-[#476268]">Tạm tính (giá niêm yết)</span>
+            <span className="text-2xl font-extrabold text-[#0F766E]">
+              {formatVnd(totalEstimatedPrice)}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-[#476268]">
+            * Không thu tiền đặt cọc. Thanh toán trực tiếp tại quầy sau khi khám/spa ({totalDuration} phút ước tính).
+          </p>
+
+          {error && (
+            <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={submitting || services.length === 0 || doctors.length === 0}
+            className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#F97316] py-4 text-base font-extrabold text-white shadow-lg shadow-[#F97316]/25 transition hover:bg-[#EA580C] disabled:cursor-not-allowed disabled:opacity-55"
+          >
+            <CalendarPlus className="h-5 w-5" />
+            {submitting
+              ? "Đang xác nhận lịch..."
+              : services.length === 0 || doctors.length === 0
+              ? "Tạm chưa thể đặt lịch (chưa đủ dữ liệu)"
+              : "Xác nhận Đặt lịch ngay"}
+          </button>
+
+          <Link
+            href="/tra-cuu"
+            className="mt-3 block text-center text-xs font-bold text-[#0F766E] hover:underline"
+          >
+            Đã có mã đặt lịch? Tra cứu / Hủy lịch tại đây →
+          </Link>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+
+=== FILE: src\components\booking\LookupClient.tsx ===
+"use client";
+
+import React, { useState } from "react";
+import { Search, Calendar, XCircle, CheckCircle2, AlertTriangle } from "lucide-react";
+import { formatSpecies, formatVnd } from "@/lib/format";
+
+interface LookupBooking {
+  id: string;
+  bookingCode: string;
+  isGuest: boolean;
+  guestName: string | null;
+  guestPhone: string | null;
+  bookingDate: string;
+  startTime: string;
+  endTime: string;
+  totalDurationMinutes: number;
+  status: string;
+  notes: string | null;
+  cancelReason: string | null;
+  customer: { fullName: string; phone: string | null } | null;
+  doctor: { fullName: string; title: string | null } | null;
+  pets: {
+    id: string;
+    guestPetName: string | null;
+    guestPetSpecies: string | null;
+    pet: { name: string; species: string; breed: string | null } | null;
+    services: { id: string; serviceName: string; price: number }[];
+  }[];
+}
+
+const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
+  CONFIRMED: { label: "Đã xác nhận", cls: "bg-emerald-100 text-emerald-800" },
+  CHECKED_IN: { label: "Đã Check-in tại quầy", cls: "bg-blue-100 text-blue-800" },
+  IN_PROGRESS: { label: "Đang khám bệnh", cls: "bg-amber-100 text-amber-800" },
+  COMPLETED: { label: "Đã hoàn tất", cls: "bg-slate-200 text-slate-700" },
+  CANCELLED: { label: "Đã hủy lịch", cls: "bg-rose-100 text-rose-800" },
+};
+
+export function LookupClient({ initialCode }: { initialCode: string }) {
+  const [code, setCode] = useState(initialCode || "ANM-8492");
+  const [phone, setPhone] = useState(initialCode ? "" : "0909888777");
+  const [loading, setLoading] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [booking, setBooking] = useState<LookupBooking | null>(null);
+
+  const handleLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setMessage(null);
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/bookings/lookup?code=${encodeURIComponent(
+          code.trim()
+        )}&phone=${encodeURIComponent(phone.trim())}`
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setBooking(null);
+        setError(data.error || "Không tìm thấy phiếu đặt lịch");
+      } else {
+        setBooking(data.booking);
+      }
+    } catch {
+      setError("Lỗi kết nối máy chủ");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!booking) return;
+    setCancelling(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/bookings/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bookingCode: booking.bookingCode,
+          phone: phone.trim(),
+          cancelReason: "Khách tự hủy tại trang Tra cứu lịch",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Không thể hủy lịch");
+      } else {
+        setMessage(data.message);
+        setBooking({
+          ...booking,
+          status: "CANCELLED",
+          cancelReason: "Khách tự hủy tại trang Tra cứu lịch",
+        });
+      }
+    } catch {
+      setError("Lỗi kết nối máy chủ");
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const canCancel =
+    booking && (booking.status === "CONFIRMED" || booking.status === "CHECKED_IN");
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-3xl border border-[#0F766E]/15 bg-white p-8 shadow-sm">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0F766E]/10 px-3 py-1 text-xs font-bold text-[#0F766E]">
+          <Search className="h-3.5 w-3.5" />
+          Tra cứu & Tự hủy lịch không giới hạn thời gian
+        </span>
+        <h1 className="mt-3 text-3xl font-extrabold text-[#132A2E]">
+          Tra cứu / Hủy lịch hẹn ANIMORA
+        </h1>
+        <p className="mt-1 text-sm text-[#476268]">
+          Dành cho Khách vãng lai và Thành viên. Nhập Mã đặt lịch (mẫu thử sẵn: <strong>ANM-8492</strong>, SĐT: <strong>0909888777</strong>) để xem chi tiết hoặc hủy lịch miễn chưa vào khám.
+        </p>
+
+        <form onSubmit={handleLookup} className="mt-6 grid grid-cols-12 gap-4">
+          <div className="col-span-5">
+            <label className="mb-1.5 block text-xs font-bold text-[#132A2E]">
+              Mã đặt lịch *
+            </label>
+            <input
+              type="text"
+              required
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              placeholder="VD: ANM-8492"
+              className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-4 py-3 font-mono text-sm font-bold uppercase outline-none focus:border-[#0F766E]"
+            />
+          </div>
+          <div className="col-span-5">
+            <label className="mb-1.5 block text-xs font-bold text-[#132A2E]">
+              Số điện thoại đặt lịch *
+            </label>
+            <input
+              type="tel"
+              required
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="VD: 0909888777"
+              className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-4 py-3 text-sm outline-none focus:border-[#0F766E]"
+            />
+          </div>
+          <div className="col-span-2 flex items-end">
+            <button
+              type="submit"
+              disabled={loading}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] py-3 text-sm font-bold text-white transition hover:bg-[#0B5D56] disabled:opacity-60"
+            >
+              <Search className="h-4 w-4" />
+              {loading ? "Đang tìm..." : "Tra cứu"}
+            </button>
+          </div>
+        </form>
+
+        {error && (
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {message && (
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{message}</span>
+          </div>
+        )}
+      </div>
+
+      {booking && (
+        <div className="rounded-3xl border border-[#0F766E]/20 bg-white p-8 shadow-md">
+          <div className="flex items-start justify-between border-b border-[#132A2E]/10 pb-5">
+            <div>
+              <div className="flex items-center gap-3">
+                <span className="font-mono text-2xl font-extrabold text-[#0F766E]">
+                  {booking.bookingCode}
+                </span>
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-bold ${
+                    STATUS_LABEL[booking.status]?.cls || "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  {STATUS_LABEL[booking.status]?.label || booking.status}
+                </span>
+              </div>
+                <p className="mt-1.5 text-sm text-[#476268]">
+                Chủ nuôi:{" "}
+                <strong className="text-[#132A2E]">
+                  {booking.isGuest ? booking.guestName : booking.customer?.fullName}
+                </strong>{" "}
+                • SĐT:{" "}
+                <strong>
+                  {booking.isGuest ? booking.guestPhone : booking.customer?.phone}
+                </strong>
+              </p>
+              {booking.status === "CANCELLED" && booking.cancelReason && (
+                <p className="mt-1 text-xs font-semibold text-rose-700">
+                  Lý do hủy: {booking.cancelReason}
+                </p>
+              )}
+            </div>
+
+            {canCancel && (
+              <button
+                onClick={handleCancel}
+                disabled={cancelling}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
+              >
+                <XCircle className="h-4 w-4" />
+                {cancelling ? "Đang hủy..." : "Hủy lịch hẹn này"}
+              </button>
+            )}
+          </div>
+
+          <div className="mt-5 grid grid-cols-3 gap-4 rounded-2xl bg-[#FAF9F6] p-4 text-sm">
+            <div>
+              <p className="text-xs text-[#476268]">Ngày hẹn</p>
+              <p className="mt-0.5 flex items-center gap-1.5 font-bold">
+                <Calendar className="h-4 w-4 text-[#0F766E]" />
+                {booking.bookingDate}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-[#476268]">Khung giờ giữ chỗ</p>
+              <p className="mt-0.5 font-bold">
+                {booking.startTime} – {booking.endTime} ({booking.totalDurationMinutes} phút)
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-[#476268]">Bác sĩ phụ trách</p>
+              <p className="mt-0.5 font-bold text-[#0F766E]">
+                {booking.doctor?.fullName || "Đang phân công"}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-5 space-y-3">
+            <h3 className="text-sm font-extrabold text-[#132A2E]">
+              Danh sách Thú cưng & Dịch vụ đã đặt
+            </h3>
+            {booking.pets.map((bp) => (
+              <div
+                key={bp.id}
+                className="rounded-2xl border border-[#132A2E]/10 bg-white p-4"
+              >
+                <p className="text-sm font-bold text-[#132A2E]">
+                  🐾 {bp.pet ? bp.pet.name : bp.guestPetName} (
+                  {formatSpecies(bp.pet ? bp.pet.species : bp.guestPetSpecies || "DOG")})
+                </p>
+                <ul className="mt-2 space-y-1 text-xs text-[#476268]">
+                  {bp.services.map((s) => (
+                    <li key={s.id} className="flex justify-between">
+                      <span>• {s.serviceName}</span>
+                      <span className="font-bold text-[#132A2E]">
+                        {formatVnd(s.price)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+=== FILE: src\components\customer\CustomerPortalClient.tsx ===
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  User,
+  PawPrint,
+  Calendar,
+  FileText,
+  Plus,
+  Edit3,
+  Save,
+  XCircle,
+  CheckCircle2,
+  CalendarPlus,
+  Clock,
+  Stethoscope,
+  Sparkles,
+  AlertCircle,
+  HeartOff,
+  RotateCcw,
+  Eye,
+  X,
+  Mail,
+} from "lucide-react";
+import {
+  calculatePetAge,
+  formatBookingStatus,
+  formatDateVn,
+  formatGender,
+  formatSpecies,
+  formatVnd,
+} from "@/lib/format";
+
+interface ProfileData {
+  id: string;
+  email: string;
+  fullName: string;
+  phone: string | null;
+  address: string | null;
+}
+
+interface ServiceOption {
+  id: string;
+  name: string;
+  category: string;
+  price: number;
+  durationMinutes: number;
+}
+
+interface DoctorOption {
+  id: string;
+  fullName: string;
+  title: string | null;
+  specialty: string | null;
+}
+
+interface SlotItem {
+  time: string;
+  available: boolean;
+  availableDoctorIds: string[];
+  reason?: string;
+}
+
+interface PetItem {
+  id: string;
+  name: string;
+  species: string;
+  breed: string | null;
+  birthDate: string | null;
+  gender: string | null;
+  isNeutered: boolean;
+  coatDescription: string | null;
+  microchipCode: string | null;
+  allergies: string | null;
+  vaccinationHistory: string | null;
+  dewormingHistory: string | null;
+  status: string;
+}
+
+interface BookingItem {
+  id: string;
+  bookingCode: string;
+  bookingDate: string;
+  startTime: string;
+  endTime: string;
+  totalDurationMinutes: number;
+  status: string;
+  notes: string | null;
+  cancelReason: string | null;
+  doctor: { fullName: string } | null;
+  pets: {
+    id: string;
+    pet: { name: string; species: string } | null;
+    services: { id: string; serviceName: string; price: number }[];
+  }[];
+}
+
+interface MedicalHistoryItem {
+  id: string;
+  recordCode: string;
+  createdAt: string;
+  subjective: string;
+  objective: string;
+  weightKg: string | null;
+  temperatureC: string | null;
+  heartRate: string | null;
+  respiratoryRate: string | null;
+  assessment: string;
+  plan: string;
+  followUpDate: string | null;
+  followUpNote: string | null;
+  status: string;
+  doctor: { fullName: string; title: string | null };
+  pet: { id: string; name: string; species: string; breed: string | null } | null;
+  addendums: { id: string; authorName: string; content: string; createdAt: string }[];
+  invoice: {
+    invoiceCode: string;
+    totalAmount: number;
+    status: string;
+    items: {
+      id: string;
+      itemType: string;
+      name: string;
+      quantity: number;
+      unit: string;
+      unitPrice: number;
+      totalPrice: number;
+      dosageInstruction: string | null;
+    }[];
+  } | null;
+}
+
+const EMPTY_PET = {
+  name: "",
+  species: "DOG",
+  breed: "",
+  birthDate: "",
+  gender: "MALE",
+  isNeutered: false,
+  coatDescription: "",
+  microchipCode: "",
+  allergies: "",
+  vaccinationHistory: "",
+  dewormingHistory: "",
+  status: "ALIVE",
+};
+
+function getTodayLocal(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate()
+  ).padStart(2, "0")}`;
+}
+
+export function CustomerPortalClient({
+  initialProfile,
+  services,
+  doctors,
+}: {
+  initialProfile: ProfileData;
+  services: ServiceOption[];
+  doctors: DoctorOption[];
+}) {
+  const router = useRouter();
+  const [tab, setTab] = useState<"PETS" | "BOOKINGS" | "HISTORY" | "PROFILE">("PETS");
+  const [profile, setProfile] = useState(initialProfile);
+  const [pets, setPets] = useState<PetItem[]>([]);
+  const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [records, setRecords] = useState<MedicalHistoryItem[]>([]);
+  const [selectedPetFilter, setSelectedPetFilter] = useState<string>("ALL");
+  const [viewingRecord, setViewingRecord] = useState<MedicalHistoryItem | null>(null);
+
+  const [petFormOpen, setPetFormOpen] = useState(false);
+  const [editingPetId, setEditingPetId] = useState<string | null>(null);
+  const [petForm, setPetForm] = useState(EMPTY_PET);
+  const [toast, setToast] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // Member inline booking modal state
+  const [bookingModalOpen, setBookingModalOpen] = useState(false);
+  const [selectedPetServices, setSelectedPetServices] = useState<Record<string, string[]>>({});
+  const [bkDate, setBkDate] = useState(getTodayLocal());
+  const [bkDoctorId, setBkDoctorId] = useState("AUTO");
+  const [bkTime, setBkTime] = useState("");
+  const [bkNotes, setBkNotes] = useState("");
+  const [bkSlots, setBkSlots] = useState<SlotItem[]>([]);
+  const [bkLunchEnabled, setBkLunchEnabled] = useState(false);
+  const [bkLoadingSlots, setBkLoadingSlots] = useState(false);
+  const [bkSubmitting, setBkSubmitting] = useState(false);
+  const [bkError, setBkError] = useState<string | null>(null);
+  const [bkConfirmed, setBkConfirmed] = useState<{
+    bookingCode: string;
+    bookingDate: string;
+    startTime: string;
+    endTime: string;
+    doctorName: string;
+    autoAssigned: boolean;
+    emailSimulation: string;
+  } | null>(null);
+
+  const showToast = (msg: string, type: "ok" | "err" = "ok") => {
+    setToast({ type, msg });
+    setTimeout(() => setToast(null), 4000);
+  };
+
+  const loadData = async () => {
+    const [petsRes, histRes] = await Promise.all([
+      fetch("/api/customer/pets").then((r) => r.json()),
+      fetch("/api/customer/history").then((r) => r.json()),
+    ]);
+    setPets(petsRes.pets || []);
+    setBookings(histRes.bookings || []);
+    setRecords(histRes.medicalRecords || []);
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const alivePets = useMemo(() => pets.filter((p) => p.status !== "DECEASED"), [pets]);
+  const serviceById = useMemo(() => new Map(services.map((s) => [s.id, s])), [services]);
+
+  const { bkTotalDuration, bkLockedDuration, bkTotalPrice } = useMemo(() => {
+    let dur = 0;
+    let price = 0;
+    for (const sids of Object.values(selectedPetServices)) {
+      for (const sid of sids) {
+        const srv = serviceById.get(sid);
+        if (srv) {
+          dur += srv.durationMinutes;
+          price += srv.price;
+        }
+      }
+    }
+    const locked = Math.max(30, Math.ceil((dur || 30) / 30) * 30);
+    return { bkTotalDuration: dur, bkLockedDuration: locked, bkTotalPrice: price };
+  }, [selectedPetServices, serviceById]);
+
+  useEffect(() => {
+    if (!bookingModalOpen) return;
+    let active = true;
+    setBkLoadingSlots(true);
+    setBkTime("");
+    fetch(
+      `/api/booking/availability?date=${encodeURIComponent(
+        bkDate
+      )}&duration=${bkLockedDuration}&doctorId=${encodeURIComponent(bkDoctorId)}`
+    )
+      .then((r) => r.json())
+      .then((data) => {
+        if (!active) return;
+        setBkSlots(data.slots || []);
+        setBkLunchEnabled(Boolean(data.lunchBreakEnabled));
+      })
+      .catch(() => {
+        if (active) setBkSlots([]);
+      })
+      .finally(() => {
+        if (active) setBkLoadingSlots(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [bookingModalOpen, bkDate, bkLockedDuration, bkDoctorId]);
+
+  const openMemberBookingModal = () => {
+    setBkError(null);
+    setBkConfirmed(null);
+    setBkDate(getTodayLocal());
+    setBkDoctorId("AUTO");
+    setBkTime("");
+    setBkNotes("");
+    if (alivePets.length > 0) {
+      setSelectedPetServices({
+        [alivePets[0].id]: services[0] ? [services[0].id] : [],
+      });
+    } else {
+      setSelectedPetServices({});
+    }
+    setBookingModalOpen(true);
+  };
+
+  const togglePetForBooking = (petId: string) => {
+    setSelectedPetServices((prev) => {
+      const next = { ...prev };
+      if (next[petId]) {
+        delete next[petId];
+      } else {
+        next[petId] = services[0] ? [services[0].id] : [];
+      }
+      return next;
+    });
+  };
+
+  const toggleServiceForMemberPet = (petId: string, serviceId: string) => {
+    setSelectedPetServices((prev) => {
+      const current = prev[petId] || [];
+      const exists = current.includes(serviceId);
+      return {
+        ...prev,
+        [petId]: exists
+          ? current.filter((id) => id !== serviceId)
+          : [...current, serviceId],
+      };
+    });
+  };
+
+  const handleSubmitMemberBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBkError(null);
+
+    const tickedPetIds = Object.keys(selectedPetServices);
+    if (tickedPetIds.length === 0) {
+      setBkError("Vui lòng tick chọn ít nhất 1 thú cưng để đặt lịch.");
+      return;
+    }
+    for (const pid of tickedPetIds) {
+      if (!selectedPetServices[pid] || selectedPetServices[pid].length === 0) {
+        const petName = alivePets.find((p) => p.id === pid)?.name || "Thú cưng";
+        setBkError(`Vui lòng chọn ít nhất 1 dịch vụ cho bé ${petName}.`);
+        return;
+      }
+    }
+    if (!bkTime) {
+      setBkError("Vui lòng chọn một khung giờ còn trống.");
+      return;
+    }
+
+    setBkSubmitting(true);
+    try {
+      const res = await fetch("/api/bookings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          forceGuest: false,
+          bookingDate: bkDate,
+          startTime: bkTime,
+          doctorId: bkDoctorId,
+          notes: bkNotes,
+          pets: tickedPetIds.map((pid) => ({
+            petId: pid,
+            serviceIds: selectedPetServices[pid],
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBkError(data.error || "Không thể đặt lịch. Vui lòng thử lại.");
+        return;
+      }
+      setBkConfirmed({
+        bookingCode: data.booking.bookingCode,
+        bookingDate: data.booking.bookingDate,
+        startTime: data.booking.startTime,
+        endTime: data.booking.endTime,
+        doctorName: data.booking.doctor?.fullName || "Bác sĩ trực phòng khám",
+        autoAssigned: Boolean(data.booking.autoAssigned),
+        emailSimulation: data.emailSimulation,
+      });
+      await loadData();
+    } catch {
+      setBkError("Lỗi kết nối máy chủ. Vui lòng thử lại.");
+    } finally {
+      setBkSubmitting(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    const res = await fetch("/api/customer/profile", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(profile),
+    });
+    const data = await res.json();
+    setSaving(false);
+    if (res.ok) {
+      showToast("Đã cập nhật hồ sơ cá nhân thành công!");
+      router.refresh();
+    } else {
+      showToast(data.error || "Không thể cập nhật hồ sơ cá nhân", "err");
+    }
+  };
+
+  const openAddPet = () => {
+    setEditingPetId(null);
+    setPetForm(EMPTY_PET);
+    setPetFormOpen(true);
+  };
+
+  const openEditPet = (pet: PetItem) => {
+    setEditingPetId(pet.id);
+    setPetForm({
+      name: pet.name,
+      species: pet.species,
+      breed: pet.breed || "",
+      birthDate: pet.birthDate ? pet.birthDate.slice(0, 10) : "",
+      gender: pet.gender || "MALE",
+      isNeutered: pet.isNeutered,
+      coatDescription: pet.coatDescription || "",
+      microchipCode: pet.microchipCode || "",
+      allergies: pet.allergies || "",
+      vaccinationHistory: pet.vaccinationHistory || "",
+      dewormingHistory: pet.dewormingHistory || "",
+      status: pet.status,
+    });
+    setPetFormOpen(true);
+  };
+
+  const handleSavePet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    const url = editingPetId
+      ? `/api/customer/pets/${editingPetId}`
+      : "/api/customer/pets";
+    const method = editingPetId ? "PATCH" : "POST";
+    const res = await fetch(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(petForm),
+    });
+    const data = await res.json();
+    setSaving(false);
+    if (res.ok) {
+      setPetFormOpen(false);
+      await loadData();
+      showToast(editingPetId ? "Đã cập nhật hồ sơ thú cưng!" : "Đã thêm thú cưng mới vào sổ!");
+    } else {
+      showToast(data.error || "Không thể lưu hồ sơ thú cưng", "err");
+    }
+  };
+
+  const handleTogglePetDeceased = async (pet: PetItem) => {
+    const nextStatus = pet.status === "DECEASED" ? "ALIVE" : "DECEASED";
+    const res = await fetch(`/api/customer/pets/${pet.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    if (res.ok) {
+      await loadData();
+      showToast(
+        nextStatus === "DECEASED"
+          ? `Đã đánh dấu bé ${pet.name} là "Đã mất". Toàn bộ lịch sử khám vẫn được giữ nguyên và hệ thống đã tự động ngắt mọi email nhắc hẹn.`
+          : `Đã khôi phục trạng thái chăm sóc cho bé ${pet.name}.`
+      );
+    } else {
+      showToast("Không thể cập nhật trạng thái thú cưng", "err");
+    }
+  };
+
+  const handleViewPetHistory = (petId: string) => {
+    setSelectedPetFilter(petId);
+    setTab("HISTORY");
+  };
+
+  const handleCancelBooking = async (bookingId: string) => {
+    const res = await fetch("/api/bookings/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bookingId,
+        cancelReason: "Khách hàng thành viên tự hủy lịch",
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      await loadData();
+      showToast(data.message || "Đã hủy lịch hẹn!");
+    } else {
+      showToast(data.error || "Không thể hủy lịch", "err");
+    }
+  };
+
+  const filteredRecords =
+    selectedPetFilter === "ALL"
+      ? records
+      : records.filter((r) => r.pet?.id === selectedPetFilter);
+
+  return (
+    <div className="space-y-6">
+      {toast && (
+        <div
+          className={`flex items-center gap-2 rounded-2xl border px-5 py-3 text-sm font-bold ${
+            toast.type === "err"
+              ? "border-rose-200 bg-rose-50 text-rose-800"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          {toast.type === "err" ? (
+            <AlertCircle className="h-4 w-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          )}
+          <span>{toast.msg}</span>
+        </div>
+      )}
+
+      {/* Thanh tab + nút Đặt lịch trực tiếp ngay trong giao diện khách hàng */}
+      <div className="flex items-center justify-between gap-4">
+        <div className="inline-flex rounded-2xl border border-[#0F766E]/15 bg-white p-1.5 shadow-xs">
+          {[
+            { key: "PETS", label: `Danh sách Thú cưng (${pets.length})`, icon: PawPrint },
+            { key: "BOOKINGS", label: `Lịch hẹn của tôi (${bookings.length})`, icon: Calendar },
+            { key: "HISTORY", label: `Lịch sử khám bệnh (${records.length})`, icon: FileText },
+            { key: "PROFILE", label: "Hồ sơ cá nhân", icon: User },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.key}
+                onClick={() => setTab(item.key as typeof tab)}
+                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition ${
+                  tab === item.key
+                    ? "bg-[#0F766E] text-white shadow-sm"
+                    : "text-[#476268] hover:text-[#132A2E]"
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={openMemberBookingModal}
+          className="inline-flex items-center gap-2 rounded-xl bg-[#F97316] px-5 py-3 text-sm font-bold text-white shadow-md shadow-[#F97316]/25 transition hover:bg-[#EA580C]"
+        >
+          <CalendarPlus className="h-4 w-4" />
+          + Đặt lịch khám / Spa
+        </button>
+      </div>
+
+      {/* =====================================================================
+          MODAL ĐẶT LỊCH MỚI CHO THÀNH VIÊN (TICK CHỌN 1 HOẶC NHIỀU THÚ CƯNG)
+         ===================================================================== */}
+      {bookingModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#132A2E]/60 p-6 backdrop-blur-xs">
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-3xl border border-[#0F766E]/20 bg-white p-8 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-[#132A2E]/10 pb-4">
+              <div>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F97316]/12 px-3 py-1 text-xs font-bold text-[#F97316]">
+                  <CalendarPlus className="h-3.5 w-3.5" />
+                  Đặt lịch Thành viên • Không cần đặt cọc
+                </span>
+                <h2 className="mt-2 text-2xl font-extrabold text-[#132A2E]">
+                  Đặt lịch Khám bệnh & Spa cho Thú cưng của bạn
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBookingModalOpen(false)}
+                className="rounded-xl p-2 text-[#476268] hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {bkConfirmed ? (
+              <div className="mt-6 space-y-5">
+                <div className="flex items-center gap-3 text-emerald-700">
+                  <CheckCircle2 className="h-8 w-8 shrink-0" />
+                  <div>
+                    <h3 className="text-xl font-extrabold text-[#132A2E]">
+                      Đặt lịch thành công! Mã đặt lịch:{" "}
+                      <span className="font-mono text-[#0F766E]">
+                        {bkConfirmed.bookingCode}
+                      </span>
+                    </h3>
+                    <p className="text-sm text-[#476268]">
+                      Ngày {bkConfirmed.bookingDate} • {bkConfirmed.startTime} –{" "}
+                      {bkConfirmed.endTime} • BS: {bkConfirmed.doctorName}
+                      {bkConfirmed.autoAssigned ? " (Phòng khám tự phân công)" : ""}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-900">
+                  <Mail className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{bkConfirmed.emailSimulation}</span>
+                </div>
+                <div className="flex justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBookingModalOpen(false);
+                      setTab("BOOKINGS");
+                    }}
+                    className="rounded-xl bg-[#0F766E] px-5 py-2.5 text-sm font-bold text-white"
+                  >
+                    Xem trong Lịch hẹn của tôi
+                  </button>
+                </div>
+              </div>
+            ) : alivePets.length === 0 ? (
+              <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center">
+                <p className="text-sm font-bold text-amber-900">
+                  Bạn chưa có thú cưng đang chăm sóc nào trong sổ hồ sơ.
+                </p>
+                <p className="mt-1 text-xs text-amber-800">
+                  Hãy thêm ít nhất 1 thú cưng mới để đặt lịch bằng tài khoản thành viên.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBookingModalOpen(false);
+                    setTab("PETS");
+                    openAddPet();
+                  }}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] px-4 py-2 text-xs font-bold text-white"
+                >
+                  <Plus className="h-4 w-4" />
+                  Thêm thú cưng mới ngay
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitMemberBooking} className="mt-5 space-y-6">
+                {/* Bước 1: Tick chọn 1 hoặc nhiều thú cưng + dịch vụ */}
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#132A2E]">
+                    1. Tick chọn 1 hoặc nhiều thú cưng & Chọn dịch vụ (giá cố định)
+                  </h3>
+                  <div className="mt-3 space-y-4">
+                    {alivePets.map((pet) => {
+                      const isTicked = Boolean(selectedPetServices[pet.id]);
+                      const chosenServices = selectedPetServices[pet.id] || [];
+                      return (
+                        <div
+                          key={pet.id}
+                          className={`rounded-2xl border p-4 transition ${
+                            isTicked
+                              ? "border-[#0F766E] bg-[#0F766E]/4"
+                              : "border-[#132A2E]/12 bg-[#FAF9F6]"
+                          }`}
+                        >
+                          <label className="flex cursor-pointer items-center justify-between">
+                            <span className="inline-flex items-center gap-2.5 text-sm font-extrabold text-[#132A2E]">
+                              <input
+                                type="checkbox"
+                                checked={isTicked}
+                                onChange={() => togglePetForBooking(pet.id)}
+                                className="h-4 w-4 accent-[#0F766E]"
+                              />
+                              🐾 {pet.name} ({formatSpecies(pet.species)}
+                              {pet.breed ? ` • ${pet.breed}` : ""})
+                            </span>
+                            {isTicked && (
+                              <span className="rounded-full bg-[#0F766E] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                                Đã chọn {chosenServices.length} dịch vụ
+                              </span>
+                            )}
+                          </label>
+
+                          {isTicked && (
+                            <div className="mt-3 grid grid-cols-2 gap-2">
+                              {services.map((srv) => {
+                                const checked = chosenServices.includes(srv.id);
+                                return (
+                                  <button
+                                    key={srv.id}
+                                    type="button"
+                                    onClick={() =>
+                                      toggleServiceForMemberPet(pet.id, srv.id)
+                                    }
+                                    className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 text-left text-xs transition ${
+                                      checked
+                                        ? "border-[#0F766E] bg-white shadow-xs"
+                                        : "border-[#132A2E]/10 bg-white/70 hover:border-[#0F766E]/40"
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="flex items-center gap-1 font-bold text-[#132A2E]">
+                                        {srv.category === "MEDICAL" ? (
+                                          <Stethoscope className="h-3.5 w-3.5 shrink-0 text-[#0F766E]" />
+                                        ) : (
+                                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#F97316]" />
+                                        )}
+                                        <span className="truncate">{srv.name}</span>
+                                      </p>
+                                      <p className="mt-0.5 text-[11px] text-[#476268]">
+                                        {srv.durationMinutes}p • {formatVnd(srv.price)}
+                                      </p>
+                                    </div>
+                                    <span
+                                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] font-bold ${
+                                        checked
+                                          ? "border-[#0F766E] bg-[#0F766E] text-white"
+                                          : "border-slate-300 bg-white"
+                                      }`}
+                                    >
+                                      {checked ? "✓" : ""}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Bước 2: Chọn ngày, bác sĩ & khung giờ 30 phút */}
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#132A2E]">
+                    2. Chọn Ngày, Bác sĩ & Khung giờ còn trống (tự khóa {bkLockedDuration}{" "}
+                    phút liên tiếp)
+                  </h3>
+                  <div className="mt-3 grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold">Ngày hẹn</label>
+                      <input
+                        type="date"
+                        min={getTodayLocal()}
+                        value={bkDate}
+                        onChange={(e) => setBkDate(e.target.value)}
+                        className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold">Bác sĩ phụ trách</label>
+                      <select
+                        value={bkDoctorId}
+                        onChange={(e) => setBkDoctorId(e.target.value)}
+                        className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm font-bold"
+                      >
+                        <option value="AUTO">
+                          Phòng khám tự phân công (bác sĩ ít lịch nhất)
+                        </option>
+                        {doctors.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.fullName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {bkLunchEnabled && (
+                    <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-800">
+                      Phòng khám đang bật giờ nghỉ trưa (12:00 – 13:30), các ô giờ trưa đã được tạm khóa.
+                    </p>
+                  )}
+
+                  <div className="mt-3">
+                    <div className="mb-2 flex items-center justify-between text-xs">
+                      <span className="font-bold text-[#132A2E]">Khung giờ 30 phút:</span>
+                      <span className="text-[#476268]">
+                        {bkLoadingSlots
+                          ? "Đang kiểm tra lịch trực & lịch nghỉ bác sĩ..."
+                          : "Bấm chọn khung giờ trống"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-7 gap-2">
+                      {bkSlots.map((slot) => (
+                        <button
+                          key={slot.time}
+                          type="button"
+                          disabled={!slot.available}
+                          title={slot.reason || "Còn trống"}
+                          onClick={() => setBkTime(slot.time)}
+                          className={`rounded-xl border px-2 py-2 text-xs font-bold transition ${
+                            bkTime === slot.time
+                              ? "border-[#F97316] bg-[#F97316] text-white shadow-sm"
+                              : slot.available
+                              ? "border-[#0F766E]/25 bg-white text-[#132A2E] hover:border-[#0F766E] hover:bg-[#0F766E]/8"
+                              : "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through"
+                          }`}
+                        >
+                          {slot.time}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mt-4">
+                    <label className="mb-1 block text-xs font-bold">
+                      Ghi chú triệu chứng / yêu cầu (tùy chọn)
+                    </label>
+                    <input
+                      value={bkNotes}
+                      onChange={(e) => setBkNotes(e.target.value)}
+                      placeholder="VD: Bé hơi gãi tai 2 ngày nay..."
+                      className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                {bkError && (
+                  <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-700">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>{bkError}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between border-t border-[#132A2E]/10 pt-4">
+                  <div className="text-xs text-[#476268]">
+                    <span className="inline-flex items-center gap-1 font-bold text-[#0F766E]">
+                      <Clock className="h-3.5 w-3.5" />
+                      {bkLockedDuration} phút ({bkLockedDuration / 30} ô liên tiếp, ước tính{" "}
+                      {bkTotalDuration}p)
+                    </span>
+                    <p className="mt-0.5 text-sm font-extrabold text-[#132A2E]">
+                      Tạm tính: <span className="text-[#0F766E]">{formatVnd(bkTotalPrice)}</span>{" "}
+                      (Không đặt cọc)
+                    </p>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBookingModalOpen(false)}
+                      className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold"
+                    >
+                      Đóng
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={bkSubmitting}
+                      className="inline-flex items-center gap-2 rounded-xl bg-[#F97316] px-6 py-2.5 text-sm font-extrabold text-white shadow-md hover:bg-[#EA580C] disabled:opacity-60"
+                    >
+                      <CalendarPlus className="h-4 w-4" />
+                      {bkSubmitting ? "Đang xác nhận..." : "Xác nhận Đặt lịch"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL XEM CHI TIẾT BỆNH ÁN S.O.A.P
+         ===================================================================== */}
+      {viewingRecord && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#132A2E]/60 p-6 backdrop-blur-xs">
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-[#0F766E]/20 bg-white p-8 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between border-b border-[#132A2E]/10 pb-4">
+              <div>
+                <span className="font-mono text-lg font-extrabold text-[#0F766E]">
+                  Bệnh án S.O.A.P — {viewingRecord.recordCode}
+                </span>
+                <p className="mt-1 text-xs text-[#476268]">
+                  Thú cưng: <strong>{viewingRecord.pet?.name}</strong> • Ngày khám:{" "}
+                  <strong>{formatDateVn(viewingRecord.createdAt)}</strong> • Bác sĩ:{" "}
+                  <strong>{viewingRecord.doctor.fullName}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingRecord(null)}
+                className="rounded-xl p-2 text-[#476268] hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-3 rounded-2xl bg-[#FAF9F6] p-4 text-xs">
+              <div>
+                <p className="text-[#476268]">Cân nặng</p>
+                <p className="font-extrabold text-[#132A2E]">
+                  {viewingRecord.weightKg ? `${viewingRecord.weightKg} kg` : "—"}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#476268]">Nhiệt độ</p>
+                <p className="font-extrabold text-[#132A2E]">
+                  {viewingRecord.temperatureC ? `${viewingRecord.temperatureC} °C` : "—"}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#476268]">Nhịp tim</p>
+                <p className="font-extrabold text-[#132A2E]">
+                  {viewingRecord.heartRate ? `${viewingRecord.heartRate} lần/ph` : "—"}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#476268]">Nhịp thở</p>
+                <p className="font-extrabold text-[#132A2E]">
+                  {viewingRecord.respiratoryRate
+                    ? `${viewingRecord.respiratoryRate} lần/ph`
+                    : "—"}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3 text-sm leading-relaxed">
+              <div className="rounded-2xl border border-[#132A2E]/10 bg-[#FAF9F6] p-4">
+                <p className="text-xs font-extrabold text-[#0F766E]">
+                  S (Subjective) — Triệu chứng ghi nhận
+                </p>
+                <p className="mt-1">{viewingRecord.subjective || "—"}</p>
+              </div>
+              <div className="rounded-2xl border border-[#132A2E]/10 bg-[#FAF9F6] p-4">
+                <p className="text-xs font-extrabold text-[#0F766E]">
+                  O (Objective) — Khám lâm sàng
+                </p>
+                <p className="mt-1">{viewingRecord.objective || "—"}</p>
+              </div>
+              <div className="rounded-2xl border border-[#132A2E]/10 bg-[#FAF9F6] p-4">
+                <p className="text-xs font-extrabold text-[#0F766E]">
+                  A (Assessment) — Chẩn đoán
+                </p>
+                <p className="mt-1 font-bold">{viewingRecord.assessment || "—"}</p>
+              </div>
+              <div className="rounded-2xl border border-[#132A2E]/10 bg-[#FAF9F6] p-4">
+                <p className="text-xs font-extrabold text-[#0F766E]">
+                  P (Plan) — Phác đồ điều trị & Lời dặn
+                </p>
+                <p className="mt-1 whitespace-pre-line">{viewingRecord.plan || "—"}</p>
+              </div>
+            </div>
+
+            {viewingRecord.followUpDate && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+                <p className="font-extrabold">
+                  📅 Ngày hẹn tái khám / tiêm nhắc: {formatDateVn(viewingRecord.followUpDate)}
+                </p>
+                {viewingRecord.followUpNote && (
+                  <p className="mt-1">{viewingRecord.followUpNote}</p>
+                )}
+              </div>
+            )}
+
+            {viewingRecord.invoice && viewingRecord.invoice.items?.length > 0 && (
+              <div className="rounded-2xl border border-[#0F766E]/15 bg-white p-4">
+                <p className="text-xs font-extrabold text-[#132A2E]">
+                  Dịch vụ & Đơn thuốc kèm theo ({viewingRecord.invoice.invoiceCode} —{" "}
+                  {formatVnd(viewingRecord.invoice.totalAmount)})
+                </p>
+                <ul className="mt-2 space-y-1.5 text-xs">
+                  {viewingRecord.invoice.items.map((it) => (
+                    <li key={it.id} className="flex justify-between gap-2">
+                      <div>
+                        <span className="font-bold">{it.name}</span> ({it.quantity} {it.unit})
+                        {it.dosageInstruction && (
+                          <p className="text-[11px] text-[#476268]">
+                            Hướng dẫn: {it.dosageInstruction}
+                          </p>
+                        )}
+                      </div>
+                      <span className="font-bold text-[#0F766E]">
+                        {formatVnd(it.totalPrice)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {viewingRecord.addendums.length > 0 && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+                <p className="text-xs font-extrabold text-amber-900">
+                  Ghi chú bổ sung từ bác sĩ:
+                </p>
+                <div className="mt-2 space-y-2 text-xs">
+                  {viewingRecord.addendums.map((ad) => (
+                    <div key={ad.id} className="rounded-xl bg-white p-3">
+                      <p className="font-bold text-[#0F766E]">
+                        {ad.authorName} • {new Date(ad.createdAt).toLocaleString("vi-VN")}
+                      </p>
+                      <p className="mt-1">{ad.content}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1: DANH SÁCH THÚ CƯNG */}
+      {tab === "PETS" && (
+        <div className="space-y-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-extrabold text-[#132A2E]">
+              Hồ sơ Thú cưng chuẩn Thú y
+            </h2>
+            <button
+              onClick={openAddPet}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#0B5D56]"
+            >
+              <Plus className="h-4 w-4" />
+              + Thêm thú cưng mới
+            </button>
+          </div>
+
+          {petFormOpen && (
+            <form
+              onSubmit={handleSavePet}
+              className="rounded-3xl border border-[#0F766E]/25 bg-white p-7 shadow-md"
+            >
+              <h3 className="text-lg font-extrabold text-[#0F766E]">
+                {editingPetId ? "Cập nhật hồ sơ thú cưng" : "Thêm thú cưng mới"}
+              </h3>
+              <div className="mt-4 grid grid-cols-3 gap-4">
+                <div>
+                  <label className="mb-1 block text-xs font-bold">Tên thú cưng *</label>
+                  <input
+                    required
+                    value={petForm.name}
+                    onChange={(e) => setPetForm({ ...petForm, name: e.target.value })}
+                    placeholder="VD: Bơ, Mochi, Đậu..."
+                    className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold">Loài *</label>
+                  <select
+                    value={petForm.species}
+                    onChange={(e) => setPetForm({ ...petForm, species: e.target.value })}
+                    className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm"
+                  >
+                    <option value="DOG">Chó</option>
+                    <option value="CAT">Mèo</option>
+                    <option value="OTHER">Khác</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold">Giống</label>
+                  <input
+                    value={petForm.breed}
+                    onChange={(e) => setPetForm({ ...petForm, breed: e.target.value })}
+                    placeholder="VD: Corgi, Mèo Anh lông ngắn..."
+                    className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold">
+                    Ngày sinh{" "}
+                    {petForm.birthDate && calculatePetAge(petForm.birthDate) && (
+                      <span className="font-normal text-[#0F766E]">
+                        ({calculatePetAge(petForm.birthDate)})
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    type="date"
+                    value={petForm.birthDate}
+                    onChange={(e) => setPetForm({ ...petForm, birthDate: e.target.value })}
+                    className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold">Giới tính</label>
+                  <select
+                    value={petForm.gender}
+                    onChange={(e) => setPetForm({ ...petForm, gender: e.target.value })}
+                    className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm"
+                  >
+                    <option value="MALE">Đực</option>
+                    <option value="FEMALE">Cái</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold">Tình trạng triệt sản</label>
+                  <select
+                    value={petForm.isNeutered ? "YES" : "NO"}
+                    onChange={(e) =>
+                      setPetForm({ ...petForm, isNeutered: e.target.value === "YES" })
+                    }
+                    className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm"
+                  >
+                    <option value="NO">Chưa triệt sản</option>
+                    <option value="YES">Đã triệt sản</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold">Màu lông / Đặc điểm</label>
+                  <input
+                    value={petForm.coatDescription}
+                    onChange={(e) =>
+                      setPetForm({ ...petForm, coatDescription: e.target.value })
+                    }
+                    placeholder="VD: Vàng trắng, lông dày 2 lớp"
+                    className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold">Số Microchip</label>
+                  <input
+                    value={petForm.microchipCode}
+                    onChange={(e) =>
+                      setPetForm({ ...petForm, microchipCode: e.target.value })
+                    }
+                    placeholder="VD: 90011800..."
+                    className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold">Trạng thái</label>
+                  <select
+                    value={petForm.status}
+                    onChange={(e) => setPetForm({ ...petForm, status: e.target.value })}
+                    className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2.5 text-sm"
+                  >
+                    <option value="ALIVE">Đang chăm sóc</option>
+                    <option value="DECEASED">Đã mất (tự dừng email nhắc lịch)</option>
+                  </select>
+                </div>
+                <div className="col-span-3 grid grid-cols-3 gap-4">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold">Tiền sử dị ứng</label>
+                    <textarea
+                      rows={2}
+                      value={petForm.allergies}
+                      onChange={(e) => setPetForm({ ...petForm, allergies: e.target.value })}
+                      className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold">Lịch sử tiêm phòng</label>
+                    <textarea
+                      rows={2}
+                      value={petForm.vaccinationHistory}
+                      onChange={(e) =>
+                        setPetForm({ ...petForm, vaccinationHistory: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold">Lịch sử tẩy giun</label>
+                    <textarea
+                      rows={2}
+                      value={petForm.dewormingHistory}
+                      onChange={(e) =>
+                        setPetForm({ ...petForm, dewormingHistory: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-3.5 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="mt-5 flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPetFormOpen(false)}
+                  className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] px-5 py-2 text-sm font-bold text-white"
+                >
+                  <Save className="h-4 w-4" />
+                  {saving ? "Đang lưu..." : "Lưu hồ sơ thú cưng"}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {pets.length === 0 ? (
+            <div className="rounded-3xl border border-dashed border-[#0F766E]/25 bg-white p-12 text-center">
+              <p className="text-base font-bold text-[#132A2E]">
+                Bạn chưa thêm thú cưng nào vào sổ hồ sơ.
+              </p>
+              <button
+                onClick={openAddPet}
+                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-5 py-2.5 text-sm font-bold text-white"
+              >
+                <Plus className="h-4 w-4" />
+                + Thêm thú cưng đầu tiên
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-6">
+              {pets.map((pet) => {
+                const ageText = calculatePetAge(pet.birthDate);
+                const petRecordsCount = records.filter((r) => r.pet?.id === pet.id).length;
+                return (
+                  <div
+                    key={pet.id}
+                    className={`rounded-3xl border p-6 shadow-sm ${
+                      pet.status === "DECEASED"
+                        ? "border-slate-300 bg-slate-50/80"
+                        : "border-[#0F766E]/15 bg-white"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-xl font-extrabold text-[#132A2E]">{pet.name}</h3>
+                          <span className="rounded-full bg-[#0F766E]/10 px-2.5 py-0.5 text-xs font-bold text-[#0F766E]">
+                            {formatSpecies(pet.species)}
+                          </span>
+                          {pet.status === "DECEASED" && (
+                            <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-xs font-bold text-white">
+                              Đã mất • Đã ngắt nhắc hẹn
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-xs text-[#476268]">
+                          {pet.breed || "Chưa rõ giống"} • {formatGender(pet.gender)} •{" "}
+                          {pet.isNeutered ? "Đã triệt sản" : "Chưa triệt sản"} • Sinh:{" "}
+                          {formatDateVn(pet.birthDate)}
+                          {ageText ? ` (${ageText})` : ""}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 grid grid-cols-2 gap-3 rounded-2xl bg-[#FAF9F6] p-4 text-xs">
+                      <div>
+                        <span className="font-bold text-[#476268]">Màu lông:</span>{" "}
+                        {pet.coatDescription || "—"}
+                      </div>
+                      <div>
+                        <span className="font-bold text-[#476268]">Microchip:</span>{" "}
+                        <span className="font-mono">{pet.microchipCode || "—"}</span>
+                      </div>
+                      <div className="col-span-2">
+                        <span className="font-bold text-rose-700">Tiền sử dị ứng:</span>{" "}
+                        {pet.allergies || "Không ghi nhận"}
+                      </div>
+                      <div className="col-span-2">
+                        <span className="font-bold text-[#0F766E]">Tiêm phòng:</span>{" "}
+                        {pet.vaccinationHistory || "Chưa cập nhật"}
+                      </div>
+                      <div className="col-span-2">
+                        <span className="font-bold text-[#0F766E]">Tẩy giun:</span>{" "}
+                        {pet.dewormingHistory || "Chưa cập nhật"}
+                      </div>
+                    </div>
+
+                    {/* 3 nút bắt buộc trên mỗi thẻ thú cưng: Chỉnh sửa, Xem lịch sử bệnh án, Đánh dấu Đã mất */}
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#132A2E]/8 pt-4">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEditPet(pet)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#0F766E]/25 bg-white px-3 py-1.5 text-xs font-bold text-[#0F766E] transition hover:bg-[#0F766E]/8"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Chỉnh sửa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleViewPetHistory(pet.id)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E]/10 px-3 py-1.5 text-xs font-bold text-[#0F766E] transition hover:bg-[#0F766E] hover:text-white"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          Xem lịch sử bệnh án ({petRecordsCount})
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePetDeceased(pet)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                          pet.status === "DECEASED"
+                            ? "border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                            : "border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        }`}
+                      >
+                        {pet.status === "DECEASED" ? (
+                          <>
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            Khôi phục
+                          </>
+                        ) : (
+                          <>
+                            <HeartOff className="h-3.5 w-3.5" />
+                            Đánh dấu Đã mất
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: LỊCH HẸN CỦA TÔI */}
+      {tab === "BOOKINGS" && (
+        <div className="rounded-3xl border border-[#0F766E]/15 bg-white p-7 shadow-sm">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-xl font-extrabold text-[#132A2E]">
+                Lịch hẹn khám & Spa của tôi
+              </h2>
+              <p className="text-xs text-[#476268]">
+                Bạn có thể tự hủy lịch bất cứ lúc nào miễn chưa vào phòng khám (không giới hạn thời gian).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openMemberBookingModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#F97316] px-4 py-2 text-xs font-bold text-white hover:bg-[#EA580C]"
+            >
+              <Plus className="h-4 w-4" />
+              Đặt lịch mới
+            </button>
+          </div>
+
+          <div className="mt-5 space-y-4">
+            {bookings.length === 0 && (
+              <p className="text-sm text-[#476268]">Bạn chưa có lịch hẹn nào.</p>
+            )}
+            {bookings.map((b) => {
+              const st = formatBookingStatus(b.status);
+              const totalEstimate = b.pets.reduce(
+                (acc, p) => acc + p.services.reduce((s, srv) => s + srv.price, 0),
+                0
+              );
+              return (
+                <div
+                  key={b.id}
+                  className="flex items-start justify-between gap-4 rounded-2xl border border-[#132A2E]/10 bg-[#FAF9F6] p-5"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="font-mono text-base font-extrabold text-[#0F766E]">
+                        {b.bookingCode}
+                      </span>
+                      <span className="rounded-full border border-[#132A2E]/10 bg-white px-2.5 py-0.5 text-xs font-bold text-[#132A2E]">
+                        {b.bookingDate} • {b.startTime} – {b.endTime} ({b.totalDurationMinutes}p)
+                      </span>
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${st.colorClass}`}
+                      >
+                        {st.label}
+                      </span>
+                    </div>
+                    <p className="text-sm text-[#476268]">
+                      Bác sĩ: <strong className="text-[#132A2E]">{b.doctor?.fullName || "Phòng khám phân công"}</strong>{" "}
+                      • Tạm tính: <strong className="text-[#0F766E]">{formatVnd(totalEstimate)}</strong>
+                    </p>
+                    <div className="space-y-1 pt-1 text-xs text-[#132A2E]">
+                      {b.pets.map((p) => (
+                        <p key={p.id}>
+                          🐾 <strong>{p.pet?.name || "Thú cưng"}</strong>:{" "}
+                          {p.services.map((s) => s.serviceName).join(", ")}
+                        </p>
+                      ))}
+                    </div>
+                    {b.status === "CANCELLED" && b.cancelReason && (
+                      <p className="text-xs text-rose-700">Lý do hủy: {b.cancelReason}</p>
+                    )}
+                  </div>
+
+                  {(b.status === "CONFIRMED" || b.status === "CHECKED_IN") && (
+                    <button
+                      onClick={() => handleCancelBooking(b.id)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+                    >
+                      <XCircle className="h-4 w-4" />
+                      Tự hủy lịch
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: LỊCH SỬ KHÁM BỆNH S.O.A.P */}
+      {tab === "HISTORY" && (
+        <div className="rounded-3xl border border-[#0F766E]/15 bg-white p-7 shadow-sm">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-extrabold text-[#132A2E]">
+              Lịch sử Bệnh án S.O.A.P của từng bé
+            </h2>
+            <select
+              value={selectedPetFilter}
+              onChange={(e) => setSelectedPetFilter(e.target.value)}
+              className="rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-4 py-2 text-sm font-semibold"
+            >
+              <option value="ALL">Tất cả thú cưng</option>
+              {pets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  Chỉ xem bé {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="mt-5 space-y-4">
+            {filteredRecords.length === 0 && (
+              <p className="text-sm text-[#476268]">Chưa có hồ sơ khám bệnh nào.</p>
+            )}
+            {filteredRecords.map((rec) => (
+              <div
+                key={rec.id}
+                className="rounded-2xl border border-[#0F766E]/15 bg-[#FAF9F6] p-6"
+              >
+                <div className="flex items-center justify-between border-b border-[#132A2E]/10 pb-3">
+                  <div>
+                    <span className="font-mono text-sm font-extrabold text-[#0F766E]">
+                      {rec.recordCode}
+                    </span>{" "}
+                    • <strong>{rec.pet?.name}</strong> •{" "}
+                    <span className="text-xs text-[#476268]">
+                      Khám ngày {formatDateVn(rec.createdAt)} bởi {rec.doctor.fullName}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {rec.invoice && (
+                      <span className="rounded-lg bg-white px-3 py-1 text-xs font-bold text-[#132A2E]">
+                        Hóa đơn {rec.invoice.invoiceCode}: {formatVnd(rec.invoice.totalAmount)}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setViewingRecord(rec)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#0F766E] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0B5D56]"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Xem chi tiết S.O.A.P
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 gap-4 text-xs leading-relaxed">
+                  <div>
+                    <p className="font-bold text-[#0F766E]">S — Triệu chứng:</p>
+                    <p className="mt-0.5 text-[#132A2E]">{rec.subjective || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="font-bold text-[#0F766E]">O — Lâm sàng:</p>
+                    <p className="mt-0.5 text-[#132A2E]">
+                      {rec.weightKg ? `Cân nặng: ${rec.weightKg}kg • ` : ""}
+                      {rec.temperatureC ? `Nhiệt độ: ${rec.temperatureC}°C • ` : ""}
+                      {rec.objective || "—"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="font-bold text-[#0F766E]">A — Chẩn đoán:</p>
+                    <p className="mt-0.5 font-semibold text-[#132A2E]">
+                      {rec.assessment || "—"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="font-bold text-[#0F766E]">P — Phác đồ & Đơn thuốc:</p>
+                    <p className="mt-0.5 whitespace-pre-line text-[#132A2E]">
+                      {rec.plan || "—"}
+                    </p>
+                  </div>
+                </div>
+
+                {rec.followUpDate && (
+                  <p className="mt-3 rounded-xl bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-800">
+                    📅 Ngày hẹn tái khám / tiêm nhắc: {formatDateVn(rec.followUpDate)}
+                    {rec.followUpNote ? ` — ${rec.followUpNote}` : ""}
+                  </p>
+                )}
+
+                {rec.addendums.length > 0 && (
+                  <div className="mt-3 border-t border-[#132A2E]/10 pt-3">
+                    <p className="text-xs font-bold text-[#476268]">
+                      Ghi chú bổ sung từ bác sĩ:
+                    </p>
+                    {rec.addendums.map((ad) => (
+                      <p key={ad.id} className="mt-1 text-xs text-[#132A2E]">
+                        • [{new Date(ad.createdAt).toLocaleString("vi-VN")} - {ad.authorName}]:{" "}
+                        {ad.content}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: HỒ SƠ CÁ NHÂN */}
+      {tab === "PROFILE" && (
+        <form
+          onSubmit={handleSaveProfile}
+          className="max-w-2xl rounded-3xl border border-[#0F766E]/15 bg-white p-8 shadow-sm"
+        >
+          <h2 className="text-xl font-extrabold text-[#132A2E]">
+            Thông tin Chủ nuôi
+          </h2>
+          <div className="mt-5 space-y-4">
+            <div>
+              <label className="mb-1 block text-xs font-bold">Email đăng nhập</label>
+              <input
+                disabled
+                value={profile.email}
+                className="w-full rounded-xl border border-slate-200 bg-slate-100 px-4 py-2.5 text-sm text-slate-500"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold">Họ và tên *</label>
+              <input
+                required
+                value={profile.fullName}
+                onChange={(e) => setProfile({ ...profile, fullName: e.target.value })}
+                className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-4 py-2.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold">Số điện thoại</label>
+              <input
+                value={profile.phone || ""}
+                onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-4 py-2.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold">Địa chỉ liên hệ</label>
+              <input
+                value={profile.address || ""}
+                onChange={(e) => setProfile({ ...profile, address: e.target.value })}
+                className="w-full rounded-xl border border-[#132A2E]/15 bg-[#FAF9F6] px-4 py-2.5 text-sm"
+              />
+            </div>
+          </div>
+          <button
+            type="submit"
+            disabled={saving}
+            className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-6 py-3 text-sm font-bold text-white hover:bg-[#0B5D56]"
+          >
+            <Save className="h-4 w-4" />
+            {saving ? "Đang lưu..." : "Lưu thay đổi"}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+
+=== FILE: src\app\api\booking\availability\route.ts ===
+import { NextRequest, NextResponse } from "next/server";
+import { computeDayAvailability, getTodayDateStr } from "@/lib/booking-utils";
+
+export async function GET(request: NextRequest) {
+  const { searchParams } = new URL(request.url);
+  const date = searchParams.get("date") || getTodayDateStr();
+  const duration = Number(searchParams.get("duration") || "30");
+  const doctorId = searchParams.get("doctorId") || null;
+
+  const result = await computeDayAvailability({
+    date,
+    durationMinutes: Number.isFinite(duration) ? duration : 30,
+    doctorId: doctorId === "AUTO" ? null : doctorId,
+  });
+
+  return NextResponse.json(result);
+}
+
+
+=== FILE: src\app\api\bookings\route.ts ===
+import { NextRequest, NextResponse } from "next/server";
+import { getSession } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import {
+  addMinutesToTime,
+  computeDayAvailability,
+  generateBookingCode,
+} from "@/lib/booking-utils";
+
+interface BookingPetInput {
+  petId?: string;
+  guestPetName?: string;
+  guestPetSpecies?: string;
+  guestPetBreed?: string;
+  guestPetNote?: string;
+  serviceIds: string[];
+}
+
+export async function POST(request: NextRequest) {
+  const session = await getSession();
+  const body = await request.json();
+
+  const isStaff =
+    session && (session.role === "RECEPTIONIST" || session.role === "MANAGER");
+
+  // Nếu Lễ tân / Quản lý đặt lịch hộ cho 1 khách thành viên cụ thể
+  const delegatedCustomerId =
+    isStaff && body.customerId && !body.forceGuest
+      ? String(body.customerId).trim()
+      : null;
+
+  const isGuest =
+    Boolean(body.forceGuest) ||
+    (!session && !delegatedCustomerId) ||
+    (Boolean(isStaff) && !delegatedCustomerId);
+
+  const targetCustomerId = isGuest
+    ? null
+    : delegatedCustomerId || session!.userId;
+
+  const bookingDate = String(body.bookingDate || "").trim();
+  const startTime = String(body.startTime || "").trim();
+  const requestedDoctorId =
+    body.doctorId && body.doctorId !== "AUTO" ? String(body.doctorId) : null;
+  const notes = body.notes ? String(body.notes).trim() : null;
+  const petsInput: BookingPetInput[] = Array.isArray(body.pets) ? body.pets : [];
+
+  if (!bookingDate || !startTime) {
+    return NextResponse.json(
+      { error: "Vui lòng chọn ngày và khung giờ đặt lịch" },
+      { status: 400 }
+    );
+  }
+
+  if (petsInput.length === 0) {
+    return NextResponse.json(
+      { error: "Vui lòng chọn ít nhất 1 thú cưng và dịch vụ" },
+      { status: 400 }
+    );
+  }
+
+  if (isGuest) {
+    if (!body.guestName?.trim() || !body.guestPhone?.trim()) {
+      return NextResponse.json(
+        { error: "Khách vãng lai vui lòng nhập Họ tên và Số điện thoại liên hệ" },
+        { status: 400 }
+      );
+    }
+  } else {
+    // Kiểm tra thú cưng của thành viên: phải tồn tại, thuộc chủ nuôi và còn sống (ALIVE)
+    const memberPetIds = petsInput.map((p) => p.petId).filter(Boolean) as string[];
+    if (memberPetIds.length !== petsInput.length) {
+      return NextResponse.json(
+        { error: "Vui lòng chọn đầy đủ thú cưng từ hồ sơ thành viên" },
+        { status: 400 }
+      );
+    }
+    const dbPets = await prisma.pet.findMany({
+      where: {
+        id: { in: memberPetIds },
+        ownerId: targetCustomerId!,
+      },
+    });
+    if (dbPets.length !== new Set(memberPetIds).size) {
+      return NextResponse.json(
+        { error: "Có thú cưng không hợp lệ hoặc không thuộc hồ sơ khách hàng này" },
+        { status: 400 }
+      );
+    }
+    const deceasedPet = dbPets.find((p) => p.status === "DECEASED");
+    if (deceasedPet) {
+      return NextResponse.json(
+        {
+          error: `Thú cưng "${deceasedPet.name}" đã được đánh dấu Đã mất nên không thể tạo lịch hẹn mới.`,
+        },
+        { status: 400 }
+      );
+    }
+  }
+
+  // Lấy toàn bộ dịch vụ để tính đúng tổng thời lượng & giá cố định (Rule 7)
+  const allServiceIds = Array.from(
+    new Set(petsInput.flatMap((p) => p.serviceIds || []))
+  );
+  if (allServiceIds.length === 0) {
+    return NextResponse.json(
+      { error: "Vui lòng chọn ít nhất 1 dịch vụ cho thú cưng" },
+      { status: 400 }
+    );
+  }
+
+  const dbServices = await prisma.service.findMany({
+    where: { id: { in: allServiceIds }, isActive: true },
+  });
+  const serviceById = new Map(dbServices.map((s) => [s.id, s]));
+
+  let totalDurationMinutes = 0;
+  for (const p of petsInput) {
+    if (!p.serviceIds || p.serviceIds.length === 0) {
+      return NextResponse.json(
+        { error: "Mỗi thú cưng trong phiếu đặt lịch cần chọn ít nhất 1 dịch vụ" },
+        { status: 400 }
+      );
+    }
+    for (const sid of p.serviceIds) {
+      const srv = serviceById.get(sid);
+      if (!srv) {
+        return NextResponse.json(
+          { error: "Có dịch vụ không tồn tại hoặc đã ngừng cung cấp" },
+          { status: 400 }
+        );
+      }
+      totalDurationMinutes += srv.durationMinutes;
+    }
+  }
+
+  // Làm tròn lên bội số 30 phút để khóa kín các ô liên tiếp (Rule 4)
+  const lockedDuration = Math.max(30, Math.ceil(totalDurationMinutes / 30) * 30);
+
+  // Kiểm tra slot còn trống & tự phân công bác sĩ ít lịch nhất nếu cần
+  const availability = await computeDayAvailability({
+    date: bookingDate,
+    durationMinutes: lockedDuration,
+    doctorId: requestedDoctorId,
+  });
+
+  const matchedSlot = availability.slots.find((s) => s.time === startTime);
+  if (!matchedSlot || !matchedSlot.available || matchedSlot.availableDoctorIds.length === 0) {
+    return NextResponse.json(
+      {
+        error:
+          matchedSlot?.reason ||
+          "Khung giờ này đã kín lịch hoặc không đủ thời lượng liên tiếp. Vui lòng chọn khung giờ khác.",
+      },
+      { status: 409 }
+    );
+  }
+
+  const assignedDoctorId = requestedDoctorId
+    ? requestedDoctorId
+    : matchedSlot.availableDoctorIds[0]; // Đã sắp xếp bác sĩ ít lịch nhất lên đầu
+  const endTime = addMinutesToTime(startTime, lockedDuration);
+
+  // Tạo mã đặt lịch duy nhất (ANM-xxxx)
+  let bookingCode = generateBookingCode();
+  for (let i = 0; i < 8; i++) {
+    const exists = await prisma.booking.findUnique({ where: { bookingCode } });
+    if (!exists) break;
+    bookingCode = generateBookingCode();
+  }
+
+  // Rule 3: Nếu là Khách vãng lai -> TUYỆT ĐỐI KHÔNG tạo User hay Pet!
+  const booking = await prisma.booking.create({
+    data: {
+      bookingCode,
+      isGuest,
+      customerId: targetCustomerId,
+      guestName: isGuest ? String(body.guestName).trim() : null,
+      guestPhone: isGuest ? String(body.guestPhone).trim() : null,
+      guestEmail: isGuest && body.guestEmail ? String(body.guestEmail).trim() : null,
+      doctorId: assignedDoctorId,
+      autoAssigned: !requestedDoctorId,
+      bookingDate,
+      startTime,
+      endTime,
+      totalDurationMinutes: lockedDuration,
+      status: "CONFIRMED",
+      notes,
+      pets: {
+        create: petsInput.map((p) => ({
+          petId: isGuest ? null : p.petId || null,
+          guestPetName: isGuest ? String(p.guestPetName || "Thú cưng").trim() : null,
+          guestPetSpecies: isGuest ? String(p.guestPetSpecies || "DOG").toUpperCase() : null,
+          guestPetBreed: isGuest && p.guestPetBreed ? String(p.guestPetBreed).trim() : null,
+          guestPetNote: isGuest && p.guestPetNote ? String(p.guestPetNote).trim() : null,
+          services: {
+            create: p.serviceIds.map((sid) => {
+              const srv = serviceById.get(sid)!;
+              return {
+                serviceId: srv.id,
+                serviceName: srv.name,
+                serviceCategory: srv.category,
+                price: srv.price,
+                durationMinutes: srv.durationMinutes,
+              };
+            }),
+          },
+        })),
+      },
+    },
+    include: {
+      customer: { select: { id: true, fullName: true, email: true, phone: true } },
+      doctor: { select: { id: true, fullName: true, title: true } },
+      pets: {
+        include: {
+          pet: { select: { id: true, name: true, species: true, breed: true } },
+          services: true,
+        },
+      },
+    },
+  });
+
+  const emailTarget = isGuest
+    ? booking.guestEmail
+    : booking.customer?.email || session?.email;
+  if (emailTarget) {
+    console.log(
+      `[ANIMORA EMAIL XÁC NHẬN ĐẶT LỊCH] Gửi tới ${emailTarget} — Mã: ${booking.bookingCode} (${bookingDate} ${startTime}-${endTime})`
+    );
+  }
+
+  return NextResponse.json(
+    {
+      booking,
+      emailSimulation: emailTarget
+        ? `Đã gửi Email xác nhận mô phỏng kèm mã ${booking.bookingCode} tới ${emailTarget}.`
+        : `Đặt lịch thành công với mã ${booking.bookingCode}. Vui lòng lưu lại mã này cùng SĐT để tra cứu hoặc hủy lịch bất cứ lúc nào.`,
+    },
+    { status: 201 }
+  );
+}
+
+
+=== FILE: src\app\api\bookings\cancel\route.ts ===
+import { NextRequest, NextResponse } from "next/server";
+import { getSession } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+export async function POST(request: NextRequest) {
+  const session = await getSession();
+  const body = await request.json();
+
+  const bookingId = body.bookingId ? String(body.bookingId) : null;
+  const bookingCode = body.bookingCode ? String(body.bookingCode).trim().toUpperCase() : null;
+  const phone = body.phone ? String(body.phone).replace(/\s+/g, "") : null;
+  const cancelReason = body.cancelReason
+    ? String(body.cancelReason).trim()
+    : "Khách chủ động hủy lịch";
+
+  const booking = bookingId
+    ? await prisma.booking.findUnique({
+        where: { id: bookingId },
+        include: { customer: { select: { phone: true } } },
+      })
+    : bookingCode
+    ? await prisma.booking.findUnique({
+        where: { bookingCode },
+        include: { customer: { select: { phone: true } } },
+      })
+    : null;
+
+  if (!booking) {
+    return NextResponse.json({ error: "Không tìm thấy phiếu đặt lịch" }, { status: 404 });
+  }
+
+  // Kiểm tra quyền hủy: Nhân viên Lễ tân/Quản lý, chủ sở hữu tài khoản, hoặc Khách vãng lai đúng Mã + SĐT
+  const isStaff = session && (session.role === "RECEPTIONIST" || session.role === "MANAGER");
+  const isOwner = session && booking.customerId && booking.customerId === session.userId;
+  const storedPhone = (
+    booking.isGuest ? booking.guestPhone : booking.customer?.phone
+  )?.replace(/\s+/g, "");
+  const isVerifiedGuest = Boolean(bookingCode && phone && storedPhone === phone);
+
+  if (!isStaff && !isOwner && !isVerifiedGuest) {
+    return NextResponse.json({ error: "Bạn không có quyền hủy phiếu đặt lịch này" }, { status: 403 });
+  }
+
+  // Rule 4: Tự hủy không giới hạn thời gian miễn chưa vào khám (IN_PROGRESS / COMPLETED)
+  if (booking.status === "IN_PROGRESS" || booking.status === "COMPLETED") {
+    return NextResponse.json(
+      { error: "Lịch hẹn đã vào khám hoặc đã hoàn tất nên không thể hủy" },
+      { status: 400 }
+    );
+  }
+
+  if (booking.status === "CANCELLED") {
+    return NextResponse.json({ booking, message: "Lịch hẹn đã được hủy trước đó" });
+  }
+
+  const updated = await prisma.booking.update({
+    where: { id: booking.id },
+    data: {
+      status: "CANCELLED",
+      cancelledAt: new Date(),
+      cancelReason,
+    },
+  });
+
+  return NextResponse.json({
+    booking: updated,
+    message: `Đã hủy thành công lịch hẹn ${updated.bookingCode}.`,
+  });
+}
+
+
+=== FILE: src\app\api\bookings\lookup\route.ts ===
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+
+export async function GET(request: NextRequest) {
+  const { searchParams } = new URL(request.url);
+  const code = String(searchParams.get("code") || "").trim().toUpperCase();
+  const phone = String(searchParams.get("phone") || "").replace(/\s+/g, "");
+
+  if (!code || !phone) {
+    return NextResponse.json(
+      { error: "Vui lòng nhập đầy đủ Mã đặt lịch và Số điện thoại" },
+      { status: 400 }
+    );
+  }
+
+  const booking = await prisma.booking.findUnique({
+    where: { bookingCode: code },
+    include: {
+      customer: { select: { fullName: true, phone: true, email: true } },
+      doctor: { select: { id: true, fullName: true, title: true } },
+      pets: {
+        include: {
+          pet: { select: { name: true, species: true, breed: true } },
+          services: true,
+        },
+      },
+    },
+  });
+
+  if (!booking) {
+    return NextResponse.json(
+      { error: "Không tìm thấy phiếu đặt lịch với mã này" },
+      { status: 404 }
+    );
+  }
+
+  const storedPhone = (
+    booking.isGuest ? booking.guestPhone : booking.customer?.phone
+  )?.replace(/\s+/g, "");
+
+  if (!storedPhone || storedPhone !== phone) {
+    return NextResponse.json(
+      { error: "Số điện thoại không khớp với phiếu đặt lịch" },
+      { status: 403 }
+    );
+  }
+
+  return NextResponse.json({ booking });
+}
+
+
+=== FILE: src\app\api\bookings\[id]\route.ts ===
+
+=== FILE: src\app\api\customer\history\route.ts ===
+import { NextResponse } from "next/server";
+import { getSession } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+export async function GET() {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Vui lòng đăng nhập" }, { status: 401 });
+  }
+
+  const [bookings, medicalRecords] = await Promise.all([
+    prisma.booking.findMany({
+      where: { customerId: session.userId },
+      include: {
+        doctor: { select: { id: true, fullName: true, title: true } },
+        pets: {
+          include: {
+            pet: { select: { id: true, name: true, species: true, breed: true } },
+            services: true,
+          },
+        },
+      },
+      orderBy: [{ bookingDate: "desc" }, { startTime: "desc" }],
+    }),
+    prisma.medicalRecord.findMany({
+      where: { customerId: session.userId },
+      include: {
+        doctor: { select: { id: true, fullName: true, title: true } },
+        pet: { select: { id: true, name: true, species: true, breed: true } },
+        addendums: { orderBy: { createdAt: "asc" } },
+        invoice: {
+          include: { items: true },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    }),
+  ]);
+
+  return NextResponse.json({ bookings, medicalRecords });
+}
+
+
+=== FILE: src\app\api\customer\pets\route.ts ===
+import { NextRequest, NextResponse } from "next/server";
+import { getSession } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+export async function GET() {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Vui lòng đăng nhập" }, { status: 401 });
+  }
+
+  const pets = await prisma.pet.findMany({
+    where: { ownerId: session.userId },
+    orderBy: { createdAt: "desc" },
+  });
+
+  return NextResponse.json({ pets });
+}
+
+export async function POST(request: NextRequest) {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Vui lòng đăng nhập" }, { status: 401 });
+  }
+
+  const body = await request.json();
+  const name = String(body.name || "").trim();
+  const species = String(body.species || "DOG").toUpperCase();
+
+  if (!name) {
+    return NextResponse.json({ error: "Vui lòng nhập tên thú cưng" }, { status: 400 });
+  }
+
+  const pet = await prisma.pet.create({
+    data: {
+      ownerId: session.userId,
+      name,
+      species: ["DOG", "CAT", "OTHER"].includes(species) ? species : "DOG",
+      breed: body.breed ? String(body.breed).trim() : null,
+      birthDate: body.birthDate ? new Date(body.birthDate) : null,
+      gender: body.gender === "MALE" || body.gender === "FEMALE" ? body.gender : null,
+      isNeutered: Boolean(body.isNeutered),
+      coatDescription: body.coatDescription ? String(body.coatDescription).trim() : null,
+      microchipCode: body.microchipCode ? String(body.microchipCode).trim() : null,
+      allergies: body.allergies ? String(body.allergies).trim() : null,
+      vaccinationHistory: body.vaccinationHistory ? String(body.vaccinationHistory).trim() : null,
+      dewormingHistory: body.dewormingHistory ? String(body.dewormingHistory).trim() : null,
+      status: body.status === "DECEASED" ? "DECEASED" : "ALIVE",
+    },
+  });
+
+  return NextResponse.json({ pet }, { status: 201 });
+}
+
+
+=== FILE: src\app\api\customer\pets\[id]\route.ts ===
+
+=== FILE: src\app\api\customer\profile\route.ts ===
+import { NextRequest, NextResponse } from "next/server";
+import { getSession, setSessionCookie, UserRole } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+
+export async function GET() {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Vui lòng đăng nhập" }, { status: 401 });
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: session.userId },
+    select: {
+      id: true,
+      email: true,
+      fullName: true,
+      phone: true,
+      address: true,
+      role: true,
+      createdAt: true,
+    },
+  });
+
+  if (!user) {
+    return NextResponse.json({ error: "Không tìm thấy tài khoản" }, { status: 404 });
+  }
+
+  return NextResponse.json({ user });
+}
+
+export async function PATCH(request: NextRequest) {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Vui lòng đăng nhập" }, { status: 401 });
+  }
+
+  const body = await request.json();
+  const fullName = String(body.fullName || "").trim();
+  const phone = body.phone ? String(body.phone).trim() : null;
+  const address = body.address ? String(body.address).trim() : null;
+
+  if (!fullName) {
+    return NextResponse.json({ error: "Họ và tên không được để trống" }, { status: 400 });
+  }
+
+  const updated = await prisma.user.update({
+    where: { id: session.userId },
+    data: { fullName, phone, address },
+    select: {
+      id: true,
+      email: true,
+      fullName: true,
+      phone: true,
+      address: true,
+      role: true,
+    },
+  });
+
+  // Đồng bộ lại cookie phiên để tiêu đề trang lập tức hiển thị tên mới
+  await setSessionCookie({
+    userId: updated.id,
+    email: updated.email,
+    fullName: updated.fullName,
+    role: updated.role as UserRole,
+  });
+
+  return NextResponse.json({ user: updated });
+}
+
+
+=== FILE: src\lib\booking-utils.ts ===
+import { prisma } from "@/lib/prisma";
+
+export const OPEN_MINUTES = 7 * 60; // 07:00
+export const CLOSE_MINUTES = 20 * 60; // 20:00
+export const MORNING_END_MINUTES = 13 * 60 + 30; // 13:30
+export const LUNCH_START_MINUTES = 12 * 60; // 12:00
+export const LUNCH_END_MINUTES = 13 * 60 + 30; // 13:30
+export const SLOT_STEP = 30;
+
+export function timeToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+export function minutesToTime(totalMinutes: number): string {
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+export function addMinutesToTime(hhmm: string, durationMinutes: number): string {
+  return minutesToTime(timeToMinutes(hhmm) + durationMinutes);
+}
+
+export function getTodayDateStr(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function getDayOfWeekFromDateStr(dateStr: string): number {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1).getDay();
+}
+
+export function generateBookingCode(): string {
+  const digits = Math.floor(1000 + Math.random() * 9000);
+  return `ANM-${digits}`;
+}
+
+export function generateShortCode(prefix: string): string {
+  const now = new Date();
+  const stamp = `${String(now.getMonth() + 1).padStart(2, "0")}${String(
+    now.getDate()
+  ).padStart(2, "0")}`;
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `${prefix}-${stamp}-${rand}`;
+}
+
+export function rangesOverlap(
+  startA: number,
+  endA: number,
+  startB: number,
+  endB: number
+): boolean {
+  return startA < endB && startB < endA;
+}
+
+/**
+ * Quy tắc quá giờ hẹn 20 phút (Rule 4):
+ * Nếu lịch hẹn có trạng thái CONFIRMED và đã quá 20 phút so với startTime (của hôm nay hoặc ngày trước) -> màu Đỏ.
+ */
+export function isBookingLate20Min(
+  bookingDate: string,
+  startTime: string,
+  status: string
+): boolean {
+  if (status !== "CONFIRMED") return false;
+  const [y, m, d] = bookingDate.split("-").map(Number);
+  const [hh, mm] = startTime.split(":").map(Number);
+  const scheduled = new Date(y, (m || 1) - 1, d || 1, hh || 0, mm || 0, 0);
+  const diffMs = Date.now() - scheduled.getTime();
+  return diffMs > 20 * 60 * 1000;
+}
+
+export function getShiftRange(shift: string): { start: number; end: number } {
+  if (shift === "MORNING") {
+    return { start: OPEN_MINUTES, end: MORNING_END_MINUTES };
+  }
+  if (shift === "AFTERNOON") {
+    return { start: MORNING_END_MINUTES, end: CLOSE_MINUTES };
+  }
+  return { start: OPEN_MINUTES, end: CLOSE_MINUTES };
+}
+
+export interface SlotAvailability {
+  time: string;
+  available: boolean;
+  availableDoctorIds: string[];
+  reason?: string;
+}
+
+/**
+ * Tính toán toàn bộ các slot 30 phút (07:00 - 20:00) cho 1 ngày & tổng thời lượng dịch vụ.
+ * Tôn trọng: WorkSchedule, ClinicSettings.lunchBreakEnabled (12:00-13:30), DoctorLeave, và Booking hiện có.
+ */
+export async function computeDayAvailability(params: {
+  date: string;
+  durationMinutes: number;
+  doctorId?: string | null;
+}) {
+  const duration = Math.max(30, Math.ceil(params.durationMinutes / 30) * 30);
+  const dayOfWeek = getDayOfWeekFromDateStr(params.date);
+
+  const [settings, doctors, schedules, leaves, bookings] = await Promise.all([
+    prisma.clinicSettings.findUnique({ where: { id: "default" } }),
+    prisma.user.findMany({
+      where: {
+        role: "DOCTOR",
+        isActive: true,
+        ...(params.doctorId ? { id: params.doctorId } : {}),
+      },
+      select: {
+        id: true,
+        fullName: true,
+        title: true,
+        specialty: true,
+        workStatus: true,
+      },
+      orderBy: { fullName: "asc" },
+    }),
+    prisma.workSchedule.findMany({
+      where: { dayOfWeek },
+    }),
+    prisma.doctorLeave.findMany({
+      where: { leaveDate: params.date },
+    }),
+    prisma.booking.findMany({
+      where: {
+        bookingDate: params.date,
+        status: { not: "CANCELLED" },
+      },
+      select: {
+        id: true,
+        doctorId: true,
+        startTime: true,
+        endTime: true,
+      },
+    }),
+  ]);
+
+  const lunchEnabled = settings?.lunchBreakEnabled ?? false;
+  const lunchStart = timeToMinutes(settings?.lunchStart || "12:00");
+  const lunchEnd = timeToMinutes(settings?.lunchEnd || "13:30");
+
+  // Đếm số lịch hẹn trong ngày của mỗi bác sĩ để dùng cho "Phòng khám tự phân công"
+  const bookingCountByDoctor: Record<string, number> = {};
+  for (const doc of doctors) {
+    bookingCountByDoctor[doc.id] = 0;
+  }
+  for (const b of bookings) {
+    if (b.doctorId && bookingCountByDoctor[b.doctorId] !== undefined) {
+      bookingCountByDoctor[b.doctorId] += 1;
+    }
+  }
+
+  const slots: SlotAvailability[] = [];
+
+  for (let startMin = OPEN_MINUTES; startMin + duration <= CLOSE_MINUTES; startMin += SLOT_STEP) {
+    const endMin = startMin + duration;
+    const timeStr = minutesToTime(startMin);
+
+    if (lunchEnabled && rangesOverlap(startMin, endMin, lunchStart, lunchEnd)) {
+      slots.push({
+        time: timeStr,
+        available: false,
+        availableDoctorIds: [],
+        reason: "Nghỉ trưa (12:00 – 13:30)",
+      });
+      continue;
+    }
+
+    const availableDoctorIds: string[] = [];
+
+    for (const doc of doctors) {
+      const sched = schedules.find((s) => s.doctorId === doc.id);
+      const morningOk = sched ? sched.morningShift : true;
+      const afternoonOk = sched ? sched.afternoonShift : true;
+
+      // Kiểm tra ca trực phủ kín khoảng [startMin, endMin)
+      const needsMorning = startMin < MORNING_END_MINUTES;
+      const needsAfternoon = endMin > MORNING_END_MINUTES;
+      if ((needsMorning && !morningOk) || (needsAfternoon && !afternoonOk)) {
+        continue;
+      }
+
+      // Kiểm tra lịch nghỉ (DoctorLeave)
+      const docLeaves = leaves.filter((l) => l.doctorId === doc.id);
+      const blockedByLeave = docLeaves.some((l) => {
+        const range = getShiftRange(l.shift);
+        return rangesOverlap(startMin, endMin, range.start, range.end);
+      });
+      if (blockedByLeave) continue;
+
+      // Kiểm tra trùng lịch booking hiện có
+      const docBookings = bookings.filter((b) => b.doctorId === doc.id);
+      const blockedByBooking = docBookings.some((b) =>
+        rangesOverlap(
+          startMin,
+          endMin,
+          timeToMinutes(b.startTime),
+          timeToMinutes(b.endTime)
+        )
+      );
+      if (blockedByBooking) continue;
+
+      availableDoctorIds.push(doc.id);
+    }
+
+    // Sắp xếp bác sĩ trống theo số lịch ít nhất trong ngày
+    availableDoctorIds.sort(
+      (a, b) => (bookingCountByDoctor[a] ?? 0) - (bookingCountByDoctor[b] ?? 0)
+    );
+
+    slots.push({
+      time: timeStr,
+      available: availableDoctorIds.length > 0,
+      availableDoctorIds,
+      reason: availableDoctorIds.length === 0 ? "Đã kín lịch" : undefined,
+    });
+  }
+
+  return {
+    date: params.date,
+    durationMinutes: duration,
+    lunchBreakEnabled: lunchEnabled,
+    doctors,
+    bookingCountByDoctor,
+    slots,
+  };
+}
+

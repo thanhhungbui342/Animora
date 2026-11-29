@@ -1,0 +1,2238 @@
+﻿=== CÂY THƯ MỤC src/app ===
+src\app\globals.css
+src\app\layout.tsx
+src\app\page.tsx
+src\app\api\auth\google\route.ts
+src\app\api\auth\login\route.ts
+src\app\api\auth\logout\route.ts
+src\app\api\auth\me\route.ts
+src\app\api\auth\register\route.ts
+src\app\api\auth\send-otp\route.ts
+src\app\api\booking\availability\route.ts
+src\app\api\bookings\route.ts
+src\app\api\bookings\cancel\route.ts
+src\app\api\bookings\lookup\route.ts
+src\app\api\bookings\[id]\route.ts
+src\app\api\customer\history\route.ts
+src\app\api\customer\pets\route.ts
+src\app\api\customer\pets\[id]\route.ts
+src\app\api\customer\profile\route.ts
+src\app\api\doctor\start-exam\route.ts
+src\app\api\doctor\status\route.ts
+src\app\api\doctor\workspace\route.ts
+src\app\api\health\route.ts
+src\app\api\inventory\route.ts
+src\app\api\inventory\disposal\route.ts
+src\app\api\inventory\import\route.ts
+src\app\api\inventory\internal-use\route.ts
+src\app\api\inventory\products\route.ts
+src\app\api\inventory\products\[id]\route.ts
+src\app\api\leaves\route.ts
+src\app\api\leaves\[id]\resolve\route.ts
+src\app\api\manager\cms\services\route.ts
+src\app\api\manager\cms\services\[id]\route.ts
+src\app\api\manager\cms\settings\route.ts
+src\app\api\manager\invoices\[id]\cancel\route.ts
+src\app\api\manager\pets\[id]\route.ts
+src\app\api\manager\promotions\route.ts
+src\app\api\manager\promotions\[id]\route.ts
+src\app\api\manager\records\route.ts
+src\app\api\manager\staff\route.ts
+src\app\api\manager\staff\[id]\route.ts
+src\app\api\medical-records\[id]\route.ts
+src\app\api\medical-records\[id]\addendum\route.ts
+src\app\api\medical-records\[id]\send-to-pos\route.ts
+src\app\api\pos\invoices\route.ts
+src\app\api\pos\invoices\[id]\items\route.ts
+src\app\api\pos\invoices\[id]\pay\route.ts
+src\app\api\pos\retail\route.ts
+src\app\api\reception\dispatch\route.ts
+src\app\api\reception\reminders\route.ts
+src\app\api\reception\reminders\[id]\call\route.ts
+src\app\api\reception\reminders\[id]\email\route.ts
+src\app\api\reception\walk-in\route.ts
+src\app\api\reports\revenue\route.ts
+src\app\api\schedules\route.ts
+src\app\bac-si\page.tsx
+src\app\dang-nhap\page.tsx
+src\app\dat-lich\page.tsx
+src\app\in\chot-ca\page.tsx
+src\app\in\hoa-don\[id]\page.tsx
+src\app\in\phieu-kham\[id]\page.tsx
+src\app\le-tan\page.tsx
+src\app\quan-ly\page.tsx
+src\app\san-pham\[slug]\page.tsx
+src\app\tai-khoan\page.tsx
+src\app\tra-cuu\page.tsx
+
+=== FILE: prisma\schema.prisma ===
+generator client {
+  provider = "prisma-client-js"
+  output   = "../node_modules/.prisma/client-animora"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// 1. NGÆ¯á»œI DÃ™NG & NHÃ‚N Sá»° (4 VAI TRÃ’ RBAC)
+// ==========================================
+model User {
+  id              String   @id @default(cuid())
+  email           String   @unique
+  passwordHash    String?
+  googleId        String?  @unique
+  fullName        String
+  phone           String?
+  address         String?
+  // MANAGER | RECEPTIONIST | DOCTOR | CUSTOMER
+  role            String   @default("CUSTOMER")
+  // XÃ³a má»m nhÃ¢n sá»± (Rule 12): false = Ngá»«ng hoáº¡t Ä‘á»™ng, cháº·n Ä‘Äƒng nháº­p nhÆ°ng giá»¯ lá»‹ch sá»­
+  isActive        Boolean  @default(true)
+  emailVerified   Boolean  @default(false)
+
+  // ThÃ´ng tin chuyÃªn mÃ´n (dÃ nh cho BÃ¡c sÄ©)
+  avatarUrl       String?
+  title           String?
+  specialty       String?
+  experienceYears Int?
+  bio             String?
+  // AVAILABLE | IN_EXAM | OFF_DUTY (Rule 5)
+  workStatus      String   @default("AVAILABLE")
+
+  pets                   Pet[]
+  workSchedules          WorkSchedule[]
+  doctorLeaves           DoctorLeave[]
+  customerBookings       Booking[]               @relation("CustomerBookings")
+  doctorBookings         Booking[]               @relation("DoctorBookings")
+  doctorMedicalRecords   MedicalRecord[]         @relation("DoctorMedicalRecords")
+  customerMedicalRecords MedicalRecord[]         @relation("CustomerMedicalRecords")
+  medicalAddendums       MedicalRecordAddendum[]
+  customerInvoices       Invoice[]               @relation("CustomerInvoices")
+  doctorInvoices         Invoice[]               @relation("DoctorInvoices")
+  cashierInvoices        Invoice[]               @relation("CashierInvoices")
+  invoiceAuditLogs       InvoiceAuditLog[]
+  internalUsageSlips     InternalUsageSlip[]
+  disposalSlips          DisposalSlip[]
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+// ==========================================
+// 2. MÃƒ OTP XÃC THá»°C EMAIL
+// ==========================================
+model OtpCode {
+  id        String   @id @default(cuid())
+  email     String
+  code      String
+  purpose   String   @default("REGISTER") // REGISTER | LOGIN
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([email, code])
+}
+
+// ==========================================
+// 3. Há»’ SÆ  THÃš CÆ¯NG (CHá»ˆ DÃ€NH CHO KHÃCH CÃ“ TÃ€I KHOáº¢N)
+// ==========================================
+model Pet {
+  id                 String          @id @default(cuid())
+  ownerId            String
+  owner              User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  name               String
+  species            String          // DOG | CAT | OTHER
+  breed              String?
+  birthDate          DateTime?
+  gender             String?         // MALE | FEMALE
+  isNeutered         Boolean         @default(false)
+  coatDescription    String?
+  microchipCode      String?
+  allergies          String?
+  vaccinationHistory String?
+  dewormingHistory   String?
+  // ALIVE | DECEASED (Rule 12: ÄÃ£ máº¥t sáº½ tá»± dá»«ng má»i email nháº¯c lá»‹ch)
+  status             String          @default("ALIVE")
+  bookingPets        BookingPet[]
+  medicalRecords     MedicalRecord[]
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+}
+
+// ==========================================
+// 4. Dá»ŠCH Vá»¤ & Báº¢NG GIÃ Cá» Äá»ŠNH (Y Táº¾ / SPA)
+// ==========================================
+model Service {
+  id                 String              @id @default(cuid())
+  slug               String              @unique
+  name               String
+  // MEDICAL | SPA
+  category           String
+  // GiÃ¡ cá»‘ Ä‘á»‹nh VNÄ (Rule 7: khÃ´ng chia theo cÃ¢n náº·ng)
+  price              Int
+  // Thá»i lÆ°á»£ng Æ°á»›c tÃ­nh (phÃºt) Ä‘á»ƒ khÃ³a slot 30p liÃªn tiáº¿p
+  durationMinutes    Int                 @default(30)
+  shortDescription   String
+  processSteps       String
+  isActive           Boolean             @default(true)
+  sortOrder          Int                 @default(0)
+  bookingPetServices BookingPetService[]
+  invoiceItems       InvoiceItem[]
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+}
+
+// ==========================================
+// 5. Sáº¢N PHáº¨M Táº I SHOP & KHO Há»¢P NHáº¤T
+// ==========================================
+model Product {
+  id                  String              @id @default(cuid())
+  slug                String              @unique
+  sku                 String              @unique
+  name                String
+  brand               String
+  // SHOP | MEDICINE | SHARED | SUPPLY (Rule 10)
+  group               String              @default("SHOP")
+  category            String
+  // DOG | CAT | BOTH
+  targetSpecies       String
+  price               Int
+  // Quy Ä‘á»•i Ä‘Æ¡n vá»‹ nháº­p -> bÃ¡n láº» (Rule 10)
+  importUnit          String              @default("ThÃ¹ng")
+  retailUnit          String              @default("GÃ³i")
+  conversionRate      Int                 @default(1)
+  stockQuantity       Int                 @default(0)
+  imageUrl            String
+  shortDescription    String
+  ingredients         String
+  benefits            String
+  suitableFor         String
+  usageInstructions   String
+  storageInstructions String
+  isFeaturedOnWeb     Boolean             @default(true)
+  isActive            Boolean             @default(true)
+
+  batches             InventoryBatch[]
+  stockTransactions   StockTransaction[]
+  internalUsageSlips  InternalUsageSlip[]
+  disposalSlips       DisposalSlip[]
+  invoiceItems        InvoiceItem[]
+
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+}
+
+// ==========================================
+// 6. Sá»° KIá»†N & CHÆ¯Æ NG TRÃŒNH Æ¯U ÄÃƒI
+// ==========================================
+model Promotion {
+  id              String   @id @default(cuid())
+  code            String?  @unique
+  title           String
+  subtitle        String?
+  description     String
+  // PERCENT | FIXED
+  discountType    String
+  discountValue   Int
+  // ALL | MEDICAL | SPA | SHOP
+  applicableScope String   @default("ALL")
+  badgeText       String?
+  startDate       DateTime
+  endDate         DateTime
+  showOnLanding   Boolean  @default(true)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+// ==========================================
+// 7. CÃ€I Äáº¶T PHÃ’NG KHÃM & CMS CÆ  Báº¢N
+// ==========================================
+model ClinicSettings {
+  id                  String   @id @default("default")
+  clinicName          String   @default("PhÃ²ng khÃ¡m ThÃº y ANIMORA")
+  tagline             String
+  heroTitle           String
+  heroSubtitle        String
+  address             String
+  phone               String
+  email               String
+  openTime            String   @default("07:00")
+  closeTime           String   @default("20:00")
+  slotDurationMinutes Int      @default(30)
+  lunchBreakEnabled   Boolean  @default(false)
+  lunchStart          String   @default("12:00")
+  lunchEnd            String   @default("13:30")
+  googleMapsUrl       String
+  googleMapsEmbedUrl  String
+  latitude            Float?
+  longitude           Float?
+  bankCode            String?
+  bankAccountNumber   String?
+  bankAccountName     String?
+  updatedAt           DateTime @updatedAt
+}
+
+// ==========================================
+// 8. Lá»ŠCH TRá»°C Cá» Äá»ŠNH HÃ€NG TUáº¦N & NGHá»ˆ PHÃ‰P BÃC SÄ¨
+// ==========================================
+model WorkSchedule {
+  id             String   @id @default(cuid())
+  doctorId       String
+  doctor         User     @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  // 0 = Chá»§ nháº­t, 1 = Thá»© 2 ... 6 = Thá»© 7
+  dayOfWeek      Int
+  // Ca sÃ¡ng 07:00 - 13:30
+  morningShift   Boolean  @default(true)
+  // Ca chiá»u 13:30 - 20:00
+  afternoonShift Boolean  @default(true)
+  updatedAt      DateTime @updatedAt
+
+  @@unique([doctorId, dayOfWeek])
+}
+
+model DoctorLeave {
+  id                     String   @id @default(cuid())
+  doctorId               String
+  doctor                 User     @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  // YYYY-MM-DD
+  leaveDate              String
+  // MORNING | AFTERNOON | FULL_DAY
+  shift                  String   @default("FULL_DAY")
+  isEmergency            Boolean  @default(false)
+  reason                 String
+  resolvedByReceptionist Boolean  @default(false)
+  createdAt              DateTime @default(now())
+
+  @@index([doctorId, leaveDate])
+}
+
+// ==========================================
+// 9. Äáº¶T Lá»ŠCH Háº¸N & CHI TIáº¾T THÃš CÆ¯NG (MEMBER + GUEST)
+// ==========================================
+model Booking {
+  id                   String          @id @default(cuid())
+  bookingCode          String          @unique
+  // Rule 3: KhÃ¡ch vÃ£ng lai KHÃ”NG lÆ°u vÃ o báº£ng User/Pet
+  isGuest              Boolean         @default(false)
+  customerId           String?
+  customer             User?           @relation("CustomerBookings", fields: [customerId], references: [id], onDelete: SetNull)
+  guestName            String?
+  guestPhone           String?
+  guestEmail           String?
+
+  doctorId             String?
+  doctor               User?           @relation("DoctorBookings", fields: [doctorId], references: [id], onDelete: SetNull)
+  autoAssigned         Boolean         @default(false)
+
+  // YYYY-MM-DD & HH:mm
+  bookingDate          String
+  startTime            String
+  endTime              String
+  totalDurationMinutes Int             @default(30)
+
+  // CONFIRMED | CHECKED_IN | IN_PROGRESS | COMPLETED | CANCELLED
+  status               String          @default("CONFIRMED")
+  isWalkIn             Boolean         @default(false)
+  isEmergency          Boolean         @default(false)
+  notes                String?
+  cancelledAt          DateTime?
+  cancelReason         String?
+
+  pets                 BookingPet[]
+  medicalRecords       MedicalRecord[]
+  invoices             Invoice[]
+
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+
+  @@index([bookingDate, doctorId])
+  @@index([bookingCode])
+}
+
+model BookingPet {
+  id              String              @id @default(cuid())
+  bookingId       String
+  booking         Booking             @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  petId           String?
+  pet             Pet?                @relation(fields: [petId], references: [id], onDelete: SetNull)
+  // DÃ nh cho khÃ¡ch vÃ£ng lai (Ä‘Ã­nh kÃ¨m táº¡m trÃªn phiáº¿u Ä‘áº·t lá»‹ch)
+  guestPetName    String?
+  guestPetSpecies String?             // DOG | CAT | OTHER
+  guestPetBreed   String?
+  guestPetNote    String?
+
+  services        BookingPetService[]
+  medicalRecords  MedicalRecord[]
+}
+
+model BookingPetService {
+  id              String     @id @default(cuid())
+  bookingPetId    String
+  bookingPet      BookingPet @relation(fields: [bookingPetId], references: [id], onDelete: Cascade)
+  serviceId       String
+  service         Service    @relation(fields: [serviceId], references: [id])
+  serviceName     String
+  serviceCategory String
+  price           Int
+  durationMinutes Int
+}
+
+// ==========================================
+// 10. CA KHÃM & Bá»†NH ÃN S.O.A.P THUáº¦N VÄ‚N Báº¢N
+// ==========================================
+model MedicalRecord {
+  id              String                  @id @default(cuid())
+  recordCode      String                  @unique
+  bookingId       String?
+  booking         Booking?                @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  bookingPetId    String?
+  bookingPet      BookingPet?             @relation(fields: [bookingPetId], references: [id], onDelete: SetNull)
+
+  doctorId        String
+  doctor          User                    @relation("DoctorMedicalRecords", fields: [doctorId], references: [id])
+  customerId      String?
+  customer        User?                   @relation("CustomerMedicalRecords", fields: [customerId], references: [id], onDelete: SetNull)
+  petId           String?
+  pet             Pet?                    @relation(fields: [petId], references: [id], onDelete: SetNull)
+
+  // LÆ°u snapshot khÃ¡ch vÃ£ng lai (Rule 3: váº«n lÆ°u bá»‡nh Ã¡n vÃ o Há»“ sÆ¡ ca khÃ¡m)
+  guestOwnerName  String?
+  guestOwnerPhone String?
+  guestPetName    String?
+  guestPetSpecies String?
+  guestPetBreed   String?
+
+  // S.O.A.P thuáº§n vÄƒn báº£n (Rule 6: khÃ´ng upload áº£nh/file)
+  subjective      String                  @default("")
+  objective       String                  @default("")
+  weightKg        String?
+  temperatureC    String?
+  heartRate       String?
+  respiratoryRate String?
+  assessment      String                  @default("")
+  plan            String                  @default("")
+  followUpDate     DateTime?
+  followUpNote     String?
+  reminderCalledAt DateTime?
+  reminderCalledBy String?
+
+  // IN_PROGRESS | SENT_TO_POS | LOCKED
+  status           String                  @default("IN_PROGRESS")
+  isLocked         Boolean                 @default(false)
+  lockedAt         DateTime?
+
+  addendums        MedicalRecordAddendum[]
+  emailLogs        EmailLog[]
+  notificationLogs NotificationLog[]
+  invoice          Invoice?
+
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+
+  @@index([doctorId, createdAt])
+  @@index([petId])
+}
+
+model EmailLog {
+  id              String         @id @default(cuid())
+  medicalRecordId String?
+  medicalRecord   MedicalRecord? @relation(fields: [medicalRecordId], references: [id], onDelete: SetNull)
+  recipientEmail  String
+  recipientName   String
+  petName         String?
+  subject         String
+  body            String
+  channel         String         @default("EMAIL")
+  sentById        String?
+  sentByName      String?
+  createdAt       DateTime       @default(now())
+
+  @@index([createdAt])
+}
+
+model NotificationLog {
+  id              String         @id @default(cuid())
+  medicalRecordId String?
+  medicalRecord   MedicalRecord? @relation(fields: [medicalRecordId], references: [id], onDelete: SetNull)
+  recipientEmail  String
+  recipientName   String
+  petName         String?
+  subject         String
+  body            String
+  channel         String         @default("EMAIL")
+  status          String         @default("SENT")
+  sentById        String?
+  sentByName      String?
+  createdAt       DateTime       @default(now())
+
+  @@index([createdAt])
+  @@index([medicalRecordId])
+}
+
+model MedicalRecordAddendum {
+  id              String        @id @default(cuid())
+  medicalRecordId String
+  medicalRecord   MedicalRecord @relation(fields: [medicalRecordId], references: [id], onDelete: Cascade)
+  authorId        String
+  author          User          @relation(fields: [authorId], references: [id])
+  authorName      String
+  content         String
+  createdAt       DateTime      @default(now())
+}
+
+// ==========================================
+// 11. KHO THÃ”NG MINH ÄA LÃ”, QUY Äá»”I ÄÆ N Vá»Š & PHIáº¾U XUáº¤T
+// ==========================================
+model InventoryBatch {
+  id                 String              @id @default(cuid())
+  productId          String
+  product            Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  batchNumber        String
+  expiryDate         DateTime
+  importedPackages   Int
+  conversionRate     Int
+  initialQuantity    Int                 // ÄÆ¡n vá»‹ nhá» nháº¥t (viÃªn/ml/gÃ³i/cÃ¡i)
+  remainingQuantity  Int                 // ÄÆ¡n vá»‹ nhá» nháº¥t cÃ²n láº¡i
+  importNote         String?
+  createdById        String?
+  createdAt          DateTime            @default(now())
+
+  transactions       StockTransaction[]
+  internalUsageSlips InternalUsageSlip[]
+  disposalSlips      DisposalSlip[]
+
+  @@index([productId, expiryDate])
+}
+
+model StockTransaction {
+  id             String          @id @default(cuid())
+  productId      String
+  product        Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  batchId        String?
+  batch          InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  // IMPORT | SALE_DEDUCT | INTERNAL_USE | DISPOSAL | ADJUSTMENT | RETURN
+  type           String
+  quantityChange Int
+  referenceId    String?
+  note           String?
+  createdById    String?
+  createdByName  String?
+  createdAt      DateTime        @default(now())
+
+  @@index([productId, createdAt])
+}
+
+model InternalUsageSlip {
+  id            String          @id @default(cuid())
+  slipCode      String          @unique
+  productId     String
+  product       Product         @relation(fields: [productId], references: [id])
+  batchId       String?
+  batch         InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  quantity      Int
+  department    String          @default("PhÃ²ng khÃ¡m")
+  reason        String
+  createdById   String
+  createdBy     User            @relation(fields: [createdById], references: [id])
+  createdByName String
+  createdAt     DateTime        @default(now())
+}
+
+model DisposalSlip {
+  id             String          @id @default(cuid())
+  slipCode       String          @unique
+  // DISPOSAL | ADJUSTMENT
+  type           String          @default("DISPOSAL")
+  productId      String
+  product        Product         @relation(fields: [productId], references: [id])
+  batchId        String?
+  batch          InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  quantityChange Int
+  reason         String
+  createdById    String
+  createdBy      User            @relation(fields: [createdById], references: [id])
+  createdByName  String
+  createdAt      DateTime        @default(now())
+}
+
+// ==========================================
+// 12. HÃ“A ÄÆ N POS, CHI TIáº¾T & Lá»ŠCH Sá»¬ CHá»ˆNH Sá»¬A (AUDIT LOG)
+// ==========================================
+model Invoice {
+  id                     String            @id @default(cuid())
+  invoiceCode            String            @unique
+  // CLINIC | RETAIL
+  type                   String            @default("CLINIC")
+  bookingId              String?
+  booking                Booking?          @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  medicalRecordId        String?           @unique
+  medicalRecord          MedicalRecord?    @relation(fields: [medicalRecordId], references: [id], onDelete: SetNull)
+
+  customerId             String?
+  customer               User?             @relation("CustomerInvoices", fields: [customerId], references: [id], onDelete: SetNull)
+  guestName              String?
+  guestPhone             String?
+  petSummary             String?
+
+  doctorId               String?
+  doctor                 User?             @relation("DoctorInvoices", fields: [doctorId], references: [id], onDelete: SetNull)
+  cashierId              String?
+  cashier                User?             @relation("CashierInvoices", fields: [cashierId], references: [id], onDelete: SetNull)
+
+  subtotal               Int               @default(0)
+  eventDiscountAmount    Int               @default(0)
+  couponDiscountAmount   Int               @default(0)
+  totalAmount            Int               @default(0)
+
+  appliedEventPromoId    String?
+  appliedEventPromoTitle String?
+  appliedCouponCode      String?
+  appliedCouponTitle     String?
+
+  // CASH | VIETQR (Rule 9: Chá»‰ chá»n 1 trong 2)
+  paymentMethod          String?
+  cashReceived           Int?
+  cashChange             Int?
+
+  // PENDING | PAID | PARTIALLY_RETURNED | CANCELLED
+  status                 String            @default("PENDING")
+  refundedAmount         Int               @default(0)
+  paidAt                 DateTime?
+  cancelledAt            DateTime?
+  cancelReason           String?
+  notes                  String?
+
+  items                  InvoiceItem[]
+  auditLogs              InvoiceAuditLog[]
+
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+
+  @@index([status, createdAt])
+}
+
+model InvoiceItem {
+  id                String   @id @default(cuid())
+  invoiceId         String
+  invoice           Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  // SERVICE | MEDICINE | SHOP_PRODUCT
+  itemType          String
+  serviceId         String?
+  service           Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  productId         String?
+  product           Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  name              String
+  // MEDICAL | SPA | SHOP | MEDICINE
+  category          String
+  unit              String   @default("Láº§n")
+  quantity          Int      @default(1)
+  returnedQuantity  Int      @default(0)
+  unitPrice         Int
+  totalPrice        Int
+  dosageInstruction String?
+  // DOCTOR | RECEPTIONIST
+  addedByRole       String   @default("DOCTOR")
+}
+
+model InvoiceAuditLog {
+  id        String   @id @default(cuid())
+  invoiceId String
+  invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  actorId   String
+  actor     User     @relation(fields: [actorId], references: [id])
+  actorName String
+  action    String
+  itemName  String
+  detail    String
+  createdAt DateTime @default(now())
+}
+
+
+=== FILE: playwright.config.ts ===
+import { defineConfig, devices } from "@playwright/test";
+import { loadTestEnv, assertTestDatabase } from "./e2e/helpers/db";
+
+loadTestEnv();
+assertTestDatabase();
+
+const allBrowsers = process.env.ALL_BROWSERS === "1";
+
+const projects = [
+  {
+    name: "chromium",
+    use: {
+      ...devices["Desktop Chrome"],
+      viewport: { width: 1440, height: 900 },
+    },
+  },
+  ...(allBrowsers
+    ? [
+        {
+          name: "firefox",
+          use: {
+            ...devices["Desktop Firefox"],
+            viewport: { width: 1440, height: 900 },
+          },
+        },
+        {
+          name: "webkit",
+          use: {
+            ...devices["Desktop Safari"],
+            viewport: { width: 1440, height: 900 },
+          },
+        },
+        {
+          name: "msedge",
+          use: {
+            ...devices["Desktop Edge"],
+            channel: "msedge",
+            viewport: { width: 1440, height: 900 },
+          },
+        },
+      ]
+    : []),
+];
+
+export default defineConfig({
+  testDir: "./e2e/specs",
+  fullyParallel: false,
+  forbidOnly: !!process.env.CI,
+  retries: 0,
+  workers: 1,
+  timeout: 45_000,
+  expect: {
+    timeout: 10_000,
+  },
+  reporter: [
+    ["list"],
+    ["html", { open: "never", outputFolder: "playwright-report" }],
+    ["json", { outputFile: "e2e/results.json" }],
+  ],
+  globalSetup: require.resolve("./e2e/global-setup"),
+  use: {
+    baseURL: "http://127.0.0.1:3105",
+    trace: "on-first-retry",
+    screenshot: "only-on-failure",
+    video: "retain-on-failure",
+    viewport: { width: 1440, height: 900 },
+  },
+  projects,
+  webServer: {
+    command: "node ./node_modules/next/dist/bin/next dev -H 127.0.0.1 -p 3105",
+    url: "http://127.0.0.1:3105/api/health",
+    reuseExistingServer: false,
+    timeout: 120_000,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      DATABASE_URL: "file:./test.db",
+      AUTH_SECRET: process.env.AUTH_SECRET || "animora-e2e-test-secret-key-2026",
+      APP_URL: "http://127.0.0.1:3105",
+      NEXT_PUBLIC_APP_URL: "http://127.0.0.1:3105",
+      GOOGLE_CLIENT_ID: "",
+      GOOGLE_CLIENT_SECRET: "",
+      SMTP_HOST: "",
+    },
+  },
+});
+
+
+=== FILE: e2e\fixtures\test.ts ===
+import { test as base, expect, type Page } from "@playwright/test";
+import { TEST_ACCOUNTS, type TestRole } from "../helpers/auth";
+import { getTestPrisma, resetAndSeedTestDb, getOtpFromDb, getFixedFutureDateStr } from "../helpers/db";
+
+type AnimoraFixtures = {
+  loginAs: (role: TestRole, targetPage?: Page) => Promise<void>;
+  prisma: ReturnType<typeof getTestPrisma>;
+  resetDb: () => Promise<Awaited<ReturnType<typeof resetAndSeedTestDb>>>;
+  getOtp: (email: string) => Promise<string | null>;
+  futureDate: string;
+};
+
+export const test = base.extend<AnimoraFixtures>({
+  loginAs: async ({ page, baseURL }, use) => {
+    const fn = async (role: TestRole, targetPage: Page = page) => {
+      const acc = TEST_ACCOUNTS[role];
+      const url = baseURL || "http://127.0.0.1:3105";
+      const res = await targetPage.request.post(`${url}/api/auth/login`, {
+        data: { email: acc.email, password: acc.password },
+      });
+      if (!res.ok()) {
+        throw new Error(`loginAs(${role}) failed: ${res.status()} ${await res.text()}`);
+      }
+    };
+    await use(fn);
+  },
+
+  prisma: async ({}, use) => {
+    const client = getTestPrisma();
+    await use(client);
+  },
+
+  resetDb: async ({}, use) => {
+    await use(resetAndSeedTestDb);
+  },
+
+  getOtp: async ({}, use) => {
+    await use(getOtpFromDb);
+  },
+
+  futureDate: async ({}, use) => {
+    await use(getFixedFutureDateStr(5));
+  },
+});
+
+export { expect };
+
+
+=== FILE: e2e\global-setup.ts ===
+import fs from "fs";
+import { request, type FullConfig } from "@playwright/test";
+import { AUTH_DIR, TEST_ACCOUNTS, type TestRole } from "./helpers/auth";
+import { assertTestDatabase, getTestPrisma, resetAndSeedTestDb } from "./helpers/db";
+
+const ROLES_TO_SEED: TestRole[] = [
+  "CUSTOMER",
+  "CUSTOMER2",
+  "RECEPTIONIST",
+  "DOCTOR1",
+  "DOCTOR2",
+  "DOCTOR3",
+  "MANAGER",
+];
+
+export default async function globalSetup(config: FullConfig) {
+  console.log("[globalSetup] Starting...");
+  assertTestDatabase();
+  await resetAndSeedTestDb();
+  console.log("[globalSetup] Seeded test DB.");
+  await getTestPrisma().$disconnect();
+
+  fs.mkdirSync(AUTH_DIR, { recursive: true });
+
+  const baseURL = config.projects[0]?.use?.baseURL || "http://127.0.0.1:3105";
+
+  for (const role of ROLES_TO_SEED) {
+    console.log(`[globalSetup] Logging in ${role}...`);
+    const acc = TEST_ACCOUNTS[role];
+    const apiContext = await request.newContext({ baseURL });
+    const res = await apiContext.post("/api/auth/login", {
+      data: { email: acc.email, password: acc.password },
+    });
+    if (!res.ok()) {
+      const text = await res.text();
+      throw new Error(`Global setup login failed for ${role} (${acc.email}): ${res.status()} ${text}`);
+    }
+    await apiContext.storageState({ path: acc.storageStatePath });
+    await apiContext.dispose();
+  }
+  console.log("[globalSetup] Done!");
+}
+
+
+=== FILE: e2e\helpers\auth.ts ===
+import path from "path";
+import type { Page } from "@playwright/test";
+
+export type TestRole =
+  | "CUSTOMER"
+  | "CUSTOMER2"
+  | "RECEPTIONIST"
+  | "DOCTOR1"
+  | "DOCTOR2"
+  | "DOCTOR3"
+  | "MANAGER"
+  | "INACTIVE_STAFF";
+
+export interface TestAccount {
+  email: string;
+  password: string;
+  fullName: string;
+  role: "CUSTOMER" | "RECEPTIONIST" | "DOCTOR" | "MANAGER";
+  dashboardPath: string;
+  storageStatePath: string;
+}
+
+export const AUTH_DIR = path.resolve(process.cwd(), "e2e/.auth");
+
+export const TEST_ACCOUNTS: Record<TestRole, TestAccount> = {
+  CUSTOMER: {
+    email: "customer@test.animora.vn",
+    password: "Test@1234",
+    fullName: "Nguyá»…n Minh Anh (KhÃ¡ch A)",
+    role: "CUSTOMER",
+    dashboardPath: "/tai-khoan",
+    storageStatePath: path.join(AUTH_DIR, "customer.json"),
+  },
+  CUSTOMER2: {
+    email: "customer2@test.animora.vn",
+    password: "Test@1234",
+    fullName: "Tráº§n Báº£o ChÃ¢u (KhÃ¡ch B)",
+    role: "CUSTOMER",
+    dashboardPath: "/tai-khoan",
+    storageStatePath: path.join(AUTH_DIR, "customer2.json"),
+  },
+  RECEPTIONIST: {
+    email: "receptionist@test.animora.vn",
+    password: "Test@1234",
+    fullName: "LÃª Thá»‹ Thu HÃ  (Lá»… tÃ¢n)",
+    role: "RECEPTIONIST",
+    dashboardPath: "/le-tan",
+    storageStatePath: path.join(AUTH_DIR, "receptionist.json"),
+  },
+  DOCTOR1: {
+    email: "doctor1@test.animora.vn",
+    password: "Test@1234",
+    fullName: "BS. CKI Nguyá»…n VÄƒn An",
+    role: "DOCTOR",
+    dashboardPath: "/bac-si",
+    storageStatePath: path.join(AUTH_DIR, "doctor1.json"),
+  },
+  DOCTOR2: {
+    email: "doctor2@test.animora.vn",
+    password: "Test@1234",
+    fullName: "ThS. BS Tráº§n Thá»‹ BÃ¬nh",
+    role: "DOCTOR",
+    dashboardPath: "/bac-si",
+    storageStatePath: path.join(AUTH_DIR, "doctor2.json"),
+  },
+  DOCTOR3: {
+    email: "doctor3@test.animora.vn",
+    password: "Test@1234",
+    fullName: "BS. Pháº¡m Quá»‘c CÆ°á»ng",
+    role: "DOCTOR",
+    dashboardPath: "/bac-si",
+    storageStatePath: path.join(AUTH_DIR, "doctor3.json"),
+  },
+  MANAGER: {
+    email: "manager@test.animora.vn",
+    password: "Test@1234",
+    fullName: "Quáº£n trá»‹ viÃªn Test",
+    role: "MANAGER",
+    dashboardPath: "/quan-ly",
+    storageStatePath: path.join(AUTH_DIR, "manager.json"),
+  },
+  INACTIVE_STAFF: {
+    email: "inactive@test.animora.vn",
+    password: "Test@1234",
+    fullName: "NhÃ¢n viÃªn ÄÃ£ Nghá»‰",
+    role: "RECEPTIONIST",
+    dashboardPath: "/le-tan",
+    storageStatePath: path.join(AUTH_DIR, "inactive.json"),
+  },
+};
+
+export async function loginViaUi(page: Page, role: TestRole): Promise<void> {
+  const acc = TEST_ACCOUNTS[role];
+  await page.goto("/dang-nhap");
+  await page.getByPlaceholder("email@example.com").fill(acc.email);
+  await page.getByPlaceholder("Nháº­p máº­t kháº©u cá»§a báº¡n").fill(acc.password);
+  await page.locator("form").getByRole("button", { name: /^ÄÄƒng nháº­p$/i }).click();
+}
+
+
+=== FILE: e2e\helpers\db.ts ===
+import fs from "fs";
+import path from "path";
+import { PrismaClient } from "../../node_modules/.prisma/client-animora";
+import bcrypt from "bcryptjs";
+import { TEST_ACCOUNTS } from "./auth";
+
+export function loadTestEnv(): void {
+  const envPath = path.resolve(process.cwd(), ".env.test");
+  if (!fs.existsSync(envPath)) {
+    throw new Error(`KhÃ´ng tÃ¬m tháº¥y file .env.test táº¡i ${envPath}`);
+  }
+  const content = fs.readFileSync(envPath, "utf-8");
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eqIdx = line.indexOf("=");
+    if (eqIdx === -1) continue;
+    const key = line.slice(0, eqIdx).trim();
+    let val = line.slice(eqIdx + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (key === "DATABASE_URL" || !process.env[key]) {
+      process.env[key] = val;
+    }
+  }
+}
+
+export function assertTestDatabase(): string {
+  loadTestEnv();
+  const dbUrl = process.env.DATABASE_URL || "";
+  if (!dbUrl.includes("test.db") || dbUrl.includes("dev.db") || dbUrl.includes("prod")) {
+    throw new Error(
+      `[SAFETY BLOCK] Tá»« chá»‘i thao tÃ¡c DB vÃ¬ DATABASE_URL khÃ´ng pháº£i DB test: "${dbUrl}"`
+    );
+  }
+  return dbUrl;
+}
+
+let _testPrisma: PrismaClient | null = null;
+
+export function getTestPrisma(): PrismaClient {
+  const dbUrl = assertTestDatabase();
+  if (!_testPrisma) {
+    _testPrisma = new PrismaClient({
+      datasources: { db: { url: dbUrl } },
+    });
+  }
+  return _testPrisma;
+}
+
+function addDays(base: Date, days: number): Date {
+  return new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
+}
+
+function formatDateStr(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatTimeStr(d: Date): string {
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+/**
+ * Láº¥y ngÃ y tÆ°Æ¡ng lai cá»‘ Ä‘á»‹nh cho cÃ¡c test Ä‘áº·t lá»‹ch (luÃ´n lÃ  +5 ngÃ y tÃ­nh tá»« hÃ´m nay)
+ */
+export function getFixedFutureDateStr(daysAhead = 5): string {
+  return formatDateStr(addDays(new Date(), daysAhead));
+}
+
+export async function getOtpFromDb(email: string): Promise<string | null> {
+  const prisma = getTestPrisma();
+  const otp = await prisma.otpCode.findFirst({
+    where: { email: email.toLowerCase(), used: false },
+    orderBy: { createdAt: "desc" },
+  });
+  return otp?.code ?? null;
+}
+
+/**
+ * XÃ³a sáº¡ch toÃ n bá»™ dá»¯ liá»‡u trÃªn DB test vÃ  seed láº¡i Ä‘Ãºng "Danh sÃ¡ch dá»¯ liá»‡u test" á»Ÿ sheet CÃ i Ä‘áº·t.
+ */
+export async function resetAndSeedTestDb() {
+  assertTestDatabase();
+  const prisma = getTestPrisma();
+  const now = new Date();
+  const todayStr = formatDateStr(now);
+  const futureDateStr = getFixedFutureDateStr(5);
+  const leaveNormalDateStr = getFixedFutureDateStr(3);
+
+  // 1. XÃ³a theo thá»© tá»± khÃ³a ngoáº¡i (con -> cha)
+  await prisma.invoiceAuditLog.deleteMany();
+  await prisma.invoiceItem.deleteMany();
+  await prisma.invoice.deleteMany();
+  await prisma.notificationLog.deleteMany();
+  await prisma.emailLog.deleteMany();
+  await prisma.medicalRecordAddendum.deleteMany();
+  await prisma.medicalRecord.deleteMany();
+  await prisma.bookingPetService.deleteMany();
+  await prisma.bookingPet.deleteMany();
+  await prisma.booking.deleteMany();
+  await prisma.stockTransaction.deleteMany();
+  await prisma.internalUsageSlip.deleteMany();
+  await prisma.disposalSlip.deleteMany();
+  await prisma.inventoryBatch.deleteMany();
+  await prisma.doctorLeave.deleteMany();
+  await prisma.workSchedule.deleteMany();
+  await prisma.pet.deleteMany();
+  await prisma.otpCode.deleteMany();
+  await prisma.promotion.deleteMany();
+  await prisma.product.deleteMany();
+  await prisma.service.deleteMany();
+  await prisma.clinicSettings.deleteMany();
+  await prisma.user.deleteMany();
+
+  const passwordHash = await bcrypt.hash("Test@1234", 10);
+
+  // 2. TÃ i khoáº£n test (7 vai trÃ² + 1 nhÃ¢n viÃªn vÃ´ hiá»‡u hÃ³a)
+  const manager = await prisma.user.create({
+    data: {
+      email: TEST_ACCOUNTS.MANAGER.email,
+      passwordHash,
+      fullName: TEST_ACCOUNTS.MANAGER.fullName,
+      phone: "02838902468",
+      role: "MANAGER",
+      isActive: true,
+      emailVerified: true,
+      title: "Quáº£n lÃ½ PhÃ²ng khÃ¡m",
+    },
+  });
+
+  const receptionist = await prisma.user.create({
+    data: {
+      email: TEST_ACCOUNTS.RECEPTIONIST.email,
+      passwordHash,
+      fullName: TEST_ACCOUNTS.RECEPTIONIST.fullName,
+      phone: "0903111222",
+      role: "RECEPTIONIST",
+      isActive: true,
+      emailVerified: true,
+    },
+  });
+
+  const doctor1 = await prisma.user.create({
+    data: {
+      email: TEST_ACCOUNTS.DOCTOR1.email,
+      passwordHash,
+      fullName: TEST_ACCOUNTS.DOCTOR1.fullName,
+      phone: "0912345601",
+      role: "DOCTOR",
+      isActive: true,
+      emailVerified: true,
+      title: "BÃ¡c sÄ© CKI Ná»™i khoa",
+      specialty: "Ná»™i khoa & Cháº©n Ä‘oÃ¡n hÃ¬nh áº£nh",
+      experienceYears: 8,
+      bio: "BÃ¡c sÄ© chuyÃªn khoa ná»™i thÃº nhá», hÆ¡n 8 nÄƒm kinh nghiá»‡m.",
+      workStatus: "AVAILABLE",
+      avatarUrl: "/images/doctor-1.jpg",
+    },
+  });
+
+  const doctor2 = await prisma.user.create({
+    data: {
+      email: TEST_ACCOUNTS.DOCTOR2.email,
+      passwordHash,
+      fullName: TEST_ACCOUNTS.DOCTOR2.fullName,
+      phone: "0912345602",
+      role: "DOCTOR",
+      isActive: true,
+      emailVerified: true,
+      title: "Tháº¡c sÄ© BÃ¡c sÄ© Ngoáº¡i khoa",
+      specialty: "Pháº«u thuáº­t & Da liá»…u",
+      experienceYears: 6,
+      bio: "ChuyÃªn gia pháº«u thuáº­t mÃ´ má»m vÃ  Ä‘iá»u trá»‹ da liá»…u.",
+      workStatus: "AVAILABLE",
+      avatarUrl: "/images/doctor-2.jpg",
+    },
+  });
+
+  const doctor3 = await prisma.user.create({
+    data: {
+      email: TEST_ACCOUNTS.DOCTOR3.email,
+      passwordHash,
+      fullName: TEST_ACCOUNTS.DOCTOR3.fullName,
+      phone: "0912345603",
+      role: "DOCTOR",
+      isActive: true,
+      emailVerified: true,
+      title: "BÃ¡c sÄ© ThÃº y & Spa",
+      specialty: "TiÃªm phÃ²ng & Grooming Y khoa",
+      experienceYears: 4,
+      bio: "ChÄƒm sÃ³c tiÃªm phÃ²ng Ä‘á»‹nh ká»³ vÃ  spa trá»‹ liá»‡u da.",
+      workStatus: "AVAILABLE",
+      avatarUrl: "/images/doctor-3.jpg",
+    },
+  });
+
+  await prisma.user.create({
+    data: {
+      email: TEST_ACCOUNTS.INACTIVE_STAFF.email,
+      passwordHash,
+      fullName: TEST_ACCOUNTS.INACTIVE_STAFF.fullName,
+      phone: "0909999888",
+      role: "RECEPTIONIST",
+      isActive: false,
+      emailVerified: true,
+    },
+  });
+
+  const customerA = await prisma.user.create({
+    data: {
+      email: TEST_ACCOUNTS.CUSTOMER.email,
+      passwordHash,
+      fullName: TEST_ACCOUNTS.CUSTOMER.fullName,
+      phone: "0901111222",
+      address: "12 LÃª Lá»£i, Q.1, TP.HCM",
+      role: "CUSTOMER",
+      isActive: true,
+      emailVerified: true,
+    },
+  });
+
+  const customerB = await prisma.user.create({
+    data: {
+      email: TEST_ACCOUNTS.CUSTOMER2.email,
+      passwordHash,
+      fullName: TEST_ACCOUNTS.CUSTOMER2.fullName,
+      phone: "0902222333",
+      address: "45 Pasteur, Q.3, TP.HCM",
+      role: "CUSTOMER",
+      isActive: true,
+      emailVerified: true,
+    },
+  });
+
+  // 3. Lá»‹ch tuáº§n cho 3 bÃ¡c sÄ© (Ä‘á»§ 7 ngÃ y, ca sÃ¡ng + ca chiá»u)
+  for (const doc of [doctor1, doctor2, doctor3]) {
+    for (let day = 0; day <= 6; day++) {
+      await prisma.workSchedule.create({
+        data: {
+          doctorId: doc.id,
+          dayOfWeek: day,
+          morningShift: true,
+          afternoonShift: true,
+        },
+      });
+    }
+  }
+
+  // 4. ThÃº cÆ°ng: Customer A cÃ³ 1 DOG, 1 CAT, 1 DECEASED; Customer B cÃ³ 1 DOG
+  const petDogA = await prisma.pet.create({
+    data: {
+      ownerId: customerA.id,
+      name: "BÃ´ng (ChÃ³ Poodle)",
+      species: "DOG",
+      breed: "Toy Poodle",
+      birthDate: new Date("2022-03-10"),
+      gender: "MALE",
+      isNeutered: true,
+      coatDescription: "LÃ´ng xoÄƒn mÃ u kem",
+      microchipCode: "985141000000001",
+      allergies: "Dá»‹ á»©ng thá»‹t gÃ ",
+      vaccinationHistory: "Äá»§ 7 bá»‡nh 2025",
+      dewormingHistory: "Äá»‹nh ká»³ 3 thÃ¡ng",
+      status: "ALIVE",
+    },
+  });
+
+  const petCatA = await prisma.pet.create({
+    data: {
+      ownerId: customerA.id,
+      name: "Mimi (MÃ¨o Anh)",
+      species: "CAT",
+      breed: "British Shorthair",
+      birthDate: new Date("2023-07-20"),
+      gender: "FEMALE",
+      isNeutered: false,
+      coatDescription: "XÃ¡m xanh",
+      microchipCode: "985141000000002",
+      allergies: "KhÃ´ng",
+      vaccinationHistory: "4 bá»‡nh core",
+      status: "ALIVE",
+    },
+  });
+
+  const petDeceasedA = await prisma.pet.create({
+    data: {
+      ownerId: customerA.id,
+      name: "Mun (ÄÃ£ máº¥t)",
+      species: "CAT",
+      breed: "MÃ¨o ta",
+      birthDate: new Date("2018-01-01"),
+      gender: "MALE",
+      isNeutered: true,
+      status: "DECEASED",
+    },
+  });
+
+  const petDogB = await prisma.pet.create({
+    data: {
+      ownerId: customerB.id,
+      name: "BÆ¡ (Corgi)",
+      species: "DOG",
+      breed: "Pembroke Welsh Corgi",
+      birthDate: new Date("2023-01-15"),
+      gender: "MALE",
+      status: "ALIVE",
+    },
+  });
+
+  // 5. ClinicSettings (bao gá»“m thÃ´ng tin ngÃ¢n hÃ ng cho VietQR + Google Maps)
+  await prisma.clinicSettings.create({
+    data: {
+      id: "default",
+      clinicName: "PhÃ²ng khÃ¡m ThÃº y ANIMORA",
+      tagline: "ChÄƒm sÃ³c báº±ng chuáº©n y khoa â€” YÃªu thÆ°Æ¡ng nhÆ° ngÆ°á»i nhÃ ",
+      heroTitle: "Y khoa thÃº nhá» chuáº©n má»±c trong khÃ´ng gian áº¥m Ã¡p",
+      heroSubtitle:
+        "Äá»™i ngÅ© bÃ¡c sÄ© chuyÃªn khoa giÃ u kinh nghiá»‡m, báº£ng giÃ¡ niÃªm yáº¿t minh báº¡ch vÃ  quy trÃ¬nh chÄƒm sÃ³c nháº¹ nhÃ ng.",
+      address: "128 Nguyá»…n Thá»‹ Minh Khai, PhÆ°á»ng VÃµ Thá»‹ SÃ¡u, Quáº­n 3, TP. Há»“ ChÃ­ Minh",
+      phone: "028 3890 2468",
+      email: "cskh@animora.vn",
+      openTime: "07:00",
+      closeTime: "20:00",
+      slotDurationMinutes: 30,
+      lunchBreakEnabled: false,
+      lunchStart: "12:00",
+      lunchEnd: "13:30",
+      googleMapsUrl:
+        "https://www.google.com/maps/search/?api=1&query=128+Nguyen+Thi+Minh+Khai,+Quan+3,+Ho+Chi+Minh",
+      googleMapsEmbedUrl:
+        "https://maps.google.com/maps?q=128%20Nguyen%20Thi%20Minh%20Khai%2C%20Quan%203%2C%20Ho%20Chi%20Minh&t=&z=16&ie=UTF8&iwloc=&output=embed",
+      latitude: 10.7779,
+      longitude: 106.6934,
+      bankCode: "MB",
+      bankAccountNumber: "08889992468",
+      bankAccountName: "PHONG KHAM THU Y ANIMORA",
+    },
+  });
+
+  // 6. Dá»‹ch vá»¥: thá»i lÆ°á»£ng 30, 45, 90 phÃºt (Y táº¿ vÃ  Spa)
+  const svcMed30 = await prisma.service.create({
+    data: {
+      slug: "kham-lam-sang-tong-quat",
+      name: "KhÃ¡m lÃ¢m sÃ ng tá»•ng quÃ¡t (30p)",
+      category: "MEDICAL",
+      price: 150000,
+      durationMinutes: 30,
+      shortDescription: "Kiá»ƒm tra toÃ n diá»‡n thá»ƒ tráº¡ng, nghe tim phá»•i, Ä‘o thÃ¢n nhiá»‡t.",
+      processSteps: "Äo chá»‰ sá»‘ sinh tá»“n\nThÄƒm khÃ¡m lÃ¢m sÃ ng\nTÆ° váº¥n phÃ¡c Ä‘á»“",
+      isActive: true,
+      sortOrder: 1,
+    },
+  });
+
+  const svcMed45 = await prisma.service.create({
+    data: {
+      slug: "sieu-am-o-bung-45p",
+      name: "SiÃªu Ã¢m á»• bá»¥ng chuyÃªn sÃ¢u (45p)",
+      category: "MEDICAL",
+      price: 350000,
+      durationMinutes: 45,
+      shortDescription: "SiÃªu Ã¢m kiá»ƒm tra gan, tháº­n, bÃ ng quang, thai ká»³.",
+      processSteps: "Chuáº©n bá»‹ gel áº¥m\nQuÃ©t Ä‘áº§u dÃ² á»• bá»¥ng\nTráº£ káº¿t quáº£ chi tiáº¿t",
+      isActive: true,
+      sortOrder: 2,
+    },
+  });
+
+  const svcSpa30 = await prisma.service.create({
+    data: {
+      slug: "tam-ve-sinh-co-ban-30p",
+      name: "Táº¯m vá»‡ sinh cÆ¡ báº£n (30p)",
+      category: "SPA",
+      price: 200000,
+      durationMinutes: 30,
+      shortDescription: "Táº¯m sá»¯a táº¯m tháº£o dÆ°á»£c, sáº¥y khÃ´ vÃ  vá»‡ sinh tai.",
+      processSteps: "Cháº£i lÃ´ng gá»¡ rá»‘i\nTáº¯m & massage\nSáº¥y táº¡o phá»“ng",
+      isActive: true,
+      sortOrder: 3,
+    },
+  });
+
+  const svcSpa90 = await prisma.service.create({
+    data: {
+      slug: "spa-grooming-tron-goi-90p",
+      name: "Spa & Cáº¯t tá»‰a táº¡o kiá»ƒu trá»n gÃ³i (90p)",
+      category: "SPA",
+      price: 500000,
+      durationMinutes: 90,
+      shortDescription: "Combo táº¯m dÆ°á»¡ng lÃ´ng, cáº¯t mÃ³ng, cáº¡o bÃ n chÃ¢n vÃ  cáº¯t tá»‰a táº¡o kiá»ƒu.",
+      processSteps: "Táº¯m dÆ°á»¡ng chuyÃªn sÃ¢u\nCáº¯t mÃ i mÃ³ng\nTáº¡o kiá»ƒu theo giá»‘ng",
+      isActive: true,
+      sortOrder: 4,
+    },
+  });
+
+  // 7. Sáº£n pháº©m & LÃ´ kho Ä‘a dáº¡ng theo sheet CÃ i Ä‘áº·t
+  // 7.1 Sáº£n pháº©m cÃ³ 2 lÃ´ khÃ¡c háº¡n dÃ¹ng (SL 5 sá»›m hÆ¡n, SL 10 muá»™n hÆ¡n) -> Tá»•ng 15
+  const prodTwoBatches = await prisma.product.create({
+    data: {
+      slug: "khang-sinh-amox-clav",
+      sku: "MED-AMOX-01",
+      name: "KhÃ¡ng sinh Amox-Clav 250mg",
+      brand: "Zoetis",
+      group: "MEDICINE",
+      category: "KhÃ¡ng sinh",
+      targetSpecies: "BOTH",
+      price: 25000,
+      importUnit: "Há»™p",
+      retailUnit: "ViÃªn",
+      conversionRate: 10,
+      stockQuantity: 15,
+      imageUrl: "/images/product-care.jpg",
+      shortDescription: "KhÃ¡ng sinh phá»• rá»™ng Ä‘iá»u trá»‹ nhiá»…m khuáº©n hÃ´ háº¥p vÃ  da.",
+      ingredients: "Amoxicillin 200mg, Clavulanic acid 50mg",
+      benefits: "Há»— trá»£ Ä‘iá»u trá»‹ nhiá»…m khuáº©n nháº¡y cáº£m á»Ÿ chÃ³ mÃ¨o.",
+      suitableFor: "ChÃ³ vÃ  mÃ¨o theo Ä‘Æ¡n bÃ¡c sÄ©.",
+      usageInstructions: "Uá»‘ng sau khi Äƒn theo chá»‰ Ä‘á»‹nh.",
+      storageInstructions: "NÆ¡i khÃ´ rÃ¡o, dÆ°á»›i 25Â°C.",
+      isFeaturedOnWeb: true,
+      isActive: true,
+    },
+  });
+
+  await prisma.inventoryBatch.create({
+    data: {
+      productId: prodTwoBatches.id,
+      batchNumber: "LOT-AMOX-EARLY",
+      expiryDate: addDays(now, 60),
+      importedPackages: 1,
+      conversionRate: 10,
+      initialQuantity: 5,
+      remainingQuantity: 5,
+      importNote: "LÃ´ háº¡n sá»›m hÆ¡n (5 viÃªn)",
+      createdById: manager.id,
+    },
+  });
+
+  await prisma.inventoryBatch.create({
+    data: {
+      productId: prodTwoBatches.id,
+      batchNumber: "LOT-AMOX-LATE",
+      expiryDate: addDays(now, 180),
+      importedPackages: 1,
+      conversionRate: 10,
+      initialQuantity: 10,
+      remainingQuantity: 10,
+      importNote: "LÃ´ háº¡n muá»™n hÆ¡n (10 viÃªn)",
+      createdById: manager.id,
+    },
+  });
+
+  // 7.2 Sáº£n pháº©m cÃ³ cÃ¡c lÃ´ háº¿t háº¡n sau 29, 30, 31 ngÃ y (tÃ­nh theo ngÃ y hiá»‡n táº¡i)
+  const prodExpiryTest = await prisma.product.create({
+    data: {
+      slug: "dung-dich-nho-tai-otodin",
+      sku: "MED-OTO-02",
+      name: "Dung dá»‹ch nhá» tai Otodin",
+      brand: "Virbac",
+      group: "SHARED",
+      category: "ChÄƒm sÃ³c tai",
+      targetSpecies: "BOTH",
+      price: 180000,
+      importUnit: "ThÃ¹ng",
+      retailUnit: "Chai",
+      conversionRate: 10,
+      stockQuantity: 12,
+      imageUrl: "/images/product-care.jpg",
+      shortDescription: "Dung dá»‹ch vá»‡ sinh tai ngá»«a viÃªm tai ngoÃ i cho chÃ³ mÃ¨o.",
+      ingredients: "Chlorhexidine, Tris-EDTA",
+      benefits: "LÃ m sáº¡ch rÃ¡y tai vÃ  khÃ¡ng khuáº©n nháº¹ nhÃ ng.",
+      suitableFor: "ChÃ³ vÃ  mÃ¨o má»i lá»©a tuá»•i.",
+      usageInstructions: "Nhá» 3-5 giá»t má»—i bÃªn tai.",
+      storageInstructions: "TrÃ¡nh Ã¡nh náº¯ng trá»±c tiáº¿p.",
+      isFeaturedOnWeb: true,
+      isActive: true,
+    },
+  });
+
+  await prisma.inventoryBatch.create({
+    data: {
+      productId: prodExpiryTest.id,
+      batchNumber: "LOT-EXP-29D",
+      expiryDate: addDays(now, 29),
+      importedPackages: 1,
+      conversionRate: 4,
+      initialQuantity: 4,
+      remainingQuantity: 4,
+      importNote: "Cáº­n date 29 ngÃ y (cáº£nh bÃ¡o Ä‘á»)",
+      createdById: manager.id,
+    },
+  });
+
+  await prisma.inventoryBatch.create({
+    data: {
+      productId: prodExpiryTest.id,
+      batchNumber: "LOT-EXP-30D",
+      expiryDate: addDays(now, 30),
+      importedPackages: 1,
+      conversionRate: 4,
+      initialQuantity: 4,
+      remainingQuantity: 4,
+      importNote: "BiÃªn 30 ngÃ y",
+      createdById: manager.id,
+    },
+  });
+
+  await prisma.inventoryBatch.create({
+    data: {
+      productId: prodExpiryTest.id,
+      batchNumber: "LOT-EXP-31D",
+      expiryDate: addDays(now, 31),
+      importedPackages: 1,
+      conversionRate: 4,
+      initialQuantity: 4,
+      remainingQuantity: 4,
+      importNote: "An toÃ n 31 ngÃ y",
+      createdById: manager.id,
+    },
+  });
+
+  // 7.3 Sáº£n pháº©m tá»“n 0 (test tá»“n kho Ã¢m)
+  await prisma.product.create({
+    data: {
+      slug: "nho-gay-frontline-plus",
+      sku: "SHOP-FRT-00",
+      name: "Nhá» gÃ¡y trá»‹ ve ráº­n Frontline Plus (Háº¿t hÃ ng)",
+      brand: "Boehringer Ingelheim",
+      group: "SHARED",
+      category: "Trá»‹ kÃ½ sinh trÃ¹ng",
+      targetSpecies: "DOG",
+      price: 160000,
+      importUnit: "Há»™p",
+      retailUnit: "TuÃ½p",
+      conversionRate: 3,
+      stockQuantity: 0,
+      imageUrl: "/images/product-care.jpg",
+      shortDescription: "Äáº·c trá»‹ ve, ráº­n, bá» chÃ©t cho chÃ³.",
+      ingredients: "Fipronil, (S)-methoprene",
+      benefits: "Diá»‡t ve ráº­n nhanh trong 24 giá».",
+      suitableFor: "ChÃ³ trÃªn 8 tuáº§n tuá»•i.",
+      usageInstructions: "Nhá» trá»±c tiáº¿p lÃªn da vÃ¹ng gÃ¡y.",
+      storageInstructions: "NÆ¡i thoÃ¡ng mÃ¡t.",
+      isFeaturedOnWeb: true,
+      isActive: true,
+    },
+  });
+
+  // 7.4 Sáº£n pháº©m tá»“n 2 (test bÃ¡n 3 -> tá»“n Ã¢m -1)
+  const prodStockTwo = await prisma.product.create({
+    data: {
+      slug: "pate-phuc-hoi-royal-canin",
+      sku: "SHOP-PATE-02",
+      name: "Pate phá»¥c há»“i Royal Canin Recovery",
+      brand: "Royal Canin",
+      group: "SHOP",
+      category: "Dinh dÆ°á»¡ng há»“i phá»¥c",
+      targetSpecies: "BOTH",
+      price: 75000,
+      importUnit: "Lá»‘c",
+      retailUnit: "Lon",
+      conversionRate: 6,
+      stockQuantity: 2,
+      imageUrl: "/images/product-food.jpg",
+      shortDescription: "Thá»©c Äƒn Æ°á»›t giÃ u nÄƒng lÆ°á»£ng cho chÃ³ mÃ¨o sau pháº«u thuáº­t.",
+      ingredients: "Thá»‹t gia cáº§m, dáº§u cÃ¡, khoÃ¡ng cháº¥t",
+      benefits: "Há»— trá»£ phá»¥c há»“i thá»ƒ tráº¡ng nhanh.",
+      suitableFor: "ChÃ³ mÃ¨o biáº¿ng Äƒn hoáº·c má»›i á»‘m dáº­y.",
+      usageInstructions: "Cho Äƒn trá»±c tiáº¿p hoáº·c pha loÃ£ng bÆ¡m xi lanh.",
+      storageInstructions: "Báº£o quáº£n láº¡nh sau khi má»Ÿ náº¯p.",
+      isFeaturedOnWeb: true,
+      isActive: true,
+    },
+  });
+
+  await prisma.inventoryBatch.create({
+    data: {
+      productId: prodStockTwo.id,
+      batchNumber: "LOT-PATE-02",
+      expiryDate: addDays(now, 120),
+      importedPackages: 1,
+      conversionRate: 2,
+      initialQuantity: 2,
+      remainingQuantity: 2,
+      importNote: "Tá»“n 2 lon",
+      createdById: manager.id,
+    },
+  });
+
+  // 7.5 Sáº£n pháº©m Shop thÆ°á»ng (tá»“n 20) & Váº­t tÆ° tiÃªu hao
+  const prodShopNormal = await prisma.product.create({
+    data: {
+      slug: "hat-royal-canin-indoor-2kg",
+      sku: "SHOP-RC-20",
+      name: "Háº¡t Royal Canin Indoor 2kg",
+      brand: "Royal Canin",
+      group: "SHOP",
+      category: "Thá»©c Äƒn háº¡t",
+      targetSpecies: "CAT",
+      price: 320000,
+      importUnit: "Bao lá»›n",
+      retailUnit: "TÃºi",
+      conversionRate: 5,
+      stockQuantity: 20,
+      imageUrl: "/images/product-food.jpg",
+      shortDescription: "Thá»©c Äƒn háº¡t cao cáº¥p cho mÃ¨o nuÃ´i trong nhÃ .",
+      ingredients: "Protein gia cáº§m, gáº¡o, cháº¥t xÆ¡ thá»±c váº­t",
+      benefits: "Giáº£m mÃ¹i hÃ´i phÃ¢n vÃ  kiá»ƒm soÃ¡t bÃºi lÃ´ng.",
+      suitableFor: "MÃ¨o trÆ°á»Ÿng thÃ nh tá»« 1â€“7 tuá»•i.",
+      usageInstructions: "Cho Äƒn 50â€“70g/ngÃ y tÃ¹y cÃ¢n náº·ng.",
+      storageInstructions: "ÄÃ³ng kÃ­n tÃºi zip sau khi láº¥y háº¡t.",
+      isFeaturedOnWeb: true,
+      isActive: true,
+    },
+  });
+
+  await prisma.inventoryBatch.create({
+    data: {
+      productId: prodShopNormal.id,
+      batchNumber: "LOT-RC-01",
+      expiryDate: addDays(now, 240),
+      importedPackages: 4,
+      conversionRate: 5,
+      initialQuantity: 20,
+      remainingQuantity: 20,
+      createdById: manager.id,
+    },
+  });
+
+  const prodSupply = await prisma.product.create({
+    data: {
+      slug: "bom-tiem-vo-trung-3ml",
+      sku: "SUP-SYR-3ML",
+      name: "BÆ¡m tiÃªm vÃ´ trÃ¹ng 3ml",
+      brand: "Vinahankook",
+      group: "SUPPLY",
+      category: "Váº­t tÆ° tiÃªu hao",
+      targetSpecies: "BOTH",
+      price: 5000,
+      importUnit: "Há»™p",
+      retailUnit: "CÃ¡i",
+      conversionRate: 100,
+      stockQuantity: 100,
+      imageUrl: "/images/product-care.jpg",
+      shortDescription: "Váº­t tÆ° tiÃªu hao phÃ²ng khÃ¡m.",
+      ingredients: "Nhá»±a y táº¿ PP",
+      benefits: "DÃ¹ng 1 láº§n an toÃ n.",
+      suitableFor: "Ná»™i bá»™ phÃ²ng khÃ¡m.",
+      usageInstructions: "Xuáº¥t kho ná»™i bá»™ khi sá»­ dá»¥ng.",
+      storageInstructions: "NÆ¡i khÃ´ rÃ¡o.",
+      isFeaturedOnWeb: false,
+      isActive: true,
+    },
+  });
+
+  await prisma.inventoryBatch.create({
+    data: {
+      productId: prodSupply.id,
+      batchNumber: "LOT-SYR-01",
+      expiryDate: addDays(now, 365),
+      importedPackages: 1,
+      conversionRate: 100,
+      initialQuantity: 100,
+      remainingQuantity: 100,
+      createdById: manager.id,
+    },
+  });
+
+  // 8. Khuyáº¿n mÃ£i sá»± kiá»‡n & Coupon
+  const promoStart = addDays(now, -10);
+  const promoEnd = addDays(now, 30);
+
+  await prisma.promotion.create({
+    data: {
+      code: null,
+      title: "Æ¯u Ä‘Ã£i ToÃ n phÃ²ng khÃ¡m 5%",
+      subtitle: "Ãp dá»¥ng táº¥t cáº£ dá»‹ch vá»¥ & shop",
+      description: "Giáº£m 5% cho toÃ n bá»™ hÃ³a Ä‘Æ¡n.",
+      discountType: "PERCENT",
+      discountValue: 5,
+      applicableScope: "ALL",
+      badgeText: "-5% ALL",
+      startDate: promoStart,
+      endDate: promoEnd,
+      showOnLanding: true,
+      isActive: true,
+    },
+  });
+
+  await prisma.promotion.create({
+    data: {
+      code: null,
+      title: "Tuáº§n lá»… KhÃ¡m Y táº¿ -20K",
+      subtitle: "DÃ nh riÃªng nhÃ³m Y táº¿",
+      description: "Giáº£m 20.000Ä‘ cho dá»‹ch vá»¥ khÃ¡m vÃ  thuá»‘c.",
+      discountType: "FIXED",
+      discountValue: 20000,
+      applicableScope: "MEDICAL",
+      badgeText: "-20K Y Táº¾",
+      startDate: promoStart,
+      endDate: promoEnd,
+      showOnLanding: true,
+      isActive: true,
+    },
+  });
+
+  await prisma.promotion.create({
+    data: {
+      code: null,
+      title: "Spa Cuá»‘i Tuáº§n -15%",
+      subtitle: "ChÄƒm sÃ³c lÃ´ng da",
+      description: "Giáº£m 15% cho dá»‹ch vá»¥ Spa/Grooming.",
+      discountType: "PERCENT",
+      discountValue: 15,
+      applicableScope: "SPA",
+      badgeText: "-15% SPA",
+      startDate: promoStart,
+      endDate: promoEnd,
+      showOnLanding: true,
+      isActive: true,
+    },
+  });
+
+  await prisma.promotion.create({
+    data: {
+      code: null,
+      title: "Æ¯u Ä‘Ã£i Mua sáº¯m Shop -10K",
+      subtitle: "Ãp dá»¥ng sáº£n pháº©m quáº§y",
+      description: "Giáº£m 10.000Ä‘ cho sáº£n pháº©m Shop.",
+      discountType: "FIXED",
+      discountValue: 10000,
+      applicableScope: "SHOP",
+      badgeText: "-10K SHOP",
+      startDate: promoStart,
+      endDate: promoEnd,
+      showOnLanding: false,
+      isActive: true,
+    },
+  });
+
+  await prisma.promotion.create({
+    data: {
+      code: "COUPON10",
+      title: "MÃ£ giáº£m 10% thÃ nh viÃªn",
+      description: "Giáº£m thÃªm 10% trÃªn pháº§n cÃ²n láº¡i.",
+      discountType: "PERCENT",
+      discountValue: 10,
+      applicableScope: "ALL",
+      startDate: promoStart,
+      endDate: promoEnd,
+      showOnLanding: false,
+      isActive: true,
+    },
+  });
+
+  await prisma.promotion.create({
+    data: {
+      code: "BIGFIXED",
+      title: "Voucher VIP 5.000.000Ä‘",
+      description: "Coupon cá»‘ Ä‘á»‹nh lá»›n hÆ¡n hÃ³a Ä‘Æ¡n (test sÃ n 0Ä‘).",
+      discountType: "FIXED",
+      discountValue: 5000000,
+      applicableScope: "ALL",
+      startDate: promoStart,
+      endDate: promoEnd,
+      showOnLanding: false,
+      isActive: true,
+    },
+  });
+
+  await prisma.promotion.create({
+    data: {
+      code: "EXPIRED10",
+      title: "MÃ£ háº¿t háº¡n",
+      description: "Coupon Ä‘Ã£ háº¿t háº¡n.",
+      discountType: "PERCENT",
+      discountValue: 10,
+      applicableScope: "ALL",
+      startDate: addDays(now, -30),
+      endDate: addDays(now, -5),
+      showOnLanding: false,
+      isActive: true,
+    },
+  });
+
+  // 9. Lá»‹ch háº¹n hÃ´m nay:
+  //    - 1 lá»‹ch trá»… 21+ phÃºt (25 phÃºt trÆ°á»›c)
+  //    - 1 lá»‹ch trá»… 18 phÃºt (< 20 phÃºt)
+  //    - 1 lá»‹ch khÃ¡ch vÃ£ng lai (ANM-9001)
+  //    - 1 lá»‹ch thÃ nh viÃªn (ANM-9002)
+  const late25Date = new Date(now.getTime() - 25 * 60 * 1000);
+  const late25DateStr = formatDateStr(late25Date);
+  const late25StartStr = formatTimeStr(late25Date);
+  const late25EndStr = formatTimeStr(new Date(late25Date.getTime() + 30 * 60 * 1000));
+
+  const late18Date = new Date(now.getTime() - 18 * 60 * 1000);
+  const late18DateStr = formatDateStr(late18Date);
+  const late18StartStr = formatTimeStr(late18Date);
+  const late18EndStr = formatTimeStr(new Date(late18Date.getTime() + 30 * 60 * 1000));
+
+  // Lá»‹ch thÃ nh viÃªn trá»… 25 phÃºt (Ä‘á»“ng thá»i trÃ¹ng ca nghá»‰ kháº©n cáº¥p cá»§a DOCTOR2!)
+  const bookingLate25 = await prisma.booking.create({
+    data: {
+      bookingCode: "ANM-9002",
+      isGuest: false,
+      customerId: customerA.id,
+      doctorId: doctor2.id,
+      bookingDate: late25DateStr,
+      startTime: late25StartStr,
+      endTime: late25EndStr,
+      totalDurationMinutes: 30,
+      status: "CONFIRMED",
+      notes: "ThÃ nh viÃªn trá»… > 20 phÃºt & trÃ¹ng ca nghá»‰ kháº©n cáº¥p BÃ¡c sÄ© 2",
+      pets: {
+        create: [
+          {
+            petId: petDogA.id,
+            services: {
+              create: [
+                {
+                  serviceId: svcMed30.id,
+                  serviceName: svcMed30.name,
+                  serviceCategory: svcMed30.category,
+                  price: svcMed30.price,
+                  durationMinutes: svcMed30.durationMinutes,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  // Lá»‹ch khÃ¡ch vÃ£ng lai trá»… 18 phÃºt (chÆ°a tá»›i ngÆ°á»¡ng 20 phÃºt)
+  await prisma.booking.create({
+    data: {
+      bookingCode: "ANM-9001",
+      isGuest: true,
+      guestName: "Pháº¡m KhÃ¡ch VÃ£ng Lai",
+      guestPhone: "0988777666",
+      guestEmail: "guest9001@example.com",
+      doctorId: doctor1.id,
+      bookingDate: late18DateStr,
+      startTime: late18StartStr,
+      endTime: late18EndStr,
+      totalDurationMinutes: 30,
+      status: "CONFIRMED",
+      notes: "KhÃ¡ch vÃ£ng lai trá»… 18 phÃºt",
+      pets: {
+        create: [
+          {
+            guestPetName: "Milu",
+            guestPetSpecies: "DOG",
+            guestPetBreed: "Shiba Inu",
+            services: {
+              create: [
+                {
+                  serviceId: svcSpa30.id,
+                  serviceName: svcSpa30.name,
+                  serviceCategory: svcSpa30.category,
+                  price: svcSpa30.price,
+                  durationMinutes: svcSpa30.durationMinutes,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  // Lá»‹ch háº¹n tÆ°Æ¡ng lai cho khÃ¡ch thÃ nh viÃªn A (phá»¥c vá»¥ check-in / khÃ¡m)
+  const bookingFuture = await prisma.booking.create({
+    data: {
+      bookingCode: "ANM-9003",
+      isGuest: false,
+      customerId: customerA.id,
+      doctorId: doctor1.id,
+      bookingDate: futureDateStr,
+      startTime: "09:00",
+      endTime: "09:30",
+      totalDurationMinutes: 30,
+      status: "CONFIRMED",
+      notes: "Lá»‹ch háº¹n tÆ°Æ¡ng lai cá»‘ Ä‘á»‹nh",
+      pets: {
+        create: [
+          {
+            petId: petCatA.id,
+            services: {
+              create: [
+                {
+                  serviceId: svcMed30.id,
+                  serviceName: svcMed30.name,
+                  serviceCategory: svcMed30.category,
+                  price: svcMed30.price,
+                  durationMinutes: svcMed30.durationMinutes,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  // Lá»‹ch háº¹n cá»§a Customer B Ä‘á»ƒ test IDOR
+  await prisma.booking.create({
+    data: {
+      bookingCode: "ANM-9004",
+      isGuest: false,
+      customerId: customerB.id,
+      doctorId: doctor1.id,
+      bookingDate: futureDateStr,
+      startTime: "10:00",
+      endTime: "10:45",
+      totalDurationMinutes: 45,
+      status: "CONFIRMED",
+      pets: {
+        create: [
+          {
+            petId: petDogB.id,
+            services: {
+              create: [
+                {
+                  serviceId: svcMed45.id,
+                  serviceName: svcMed45.name,
+                  serviceCategory: svcMed45.category,
+                  price: svcMed45.price,
+                  durationMinutes: svcMed45.durationMinutes,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  // 10. Lá»‹ch nghá»‰: 1 láº§n nghá»‰ thÆ°á»ng (DOCTOR3) + 1 láº§n nghá»‰ kháº©n cáº¥p trÃ¹ng lá»‹ch hÃ´m nay (DOCTOR2)
+  await prisma.doctorLeave.create({
+    data: {
+      doctorId: doctor3.id,
+      leaveDate: leaveNormalDateStr,
+      shift: "MORNING",
+      isEmergency: false,
+      reason: "Nghá»‰ phÃ©p cÃ¡ nhÃ¢n buá»•i sÃ¡ng",
+      resolvedByReceptionist: true,
+    },
+  });
+
+  await prisma.doctorLeave.create({
+    data: {
+      doctorId: doctor2.id,
+      leaveDate: todayStr,
+      shift: "FULL_DAY",
+      isEmergency: true,
+      reason: "BÃ¡c sÄ© bá»‹ á»‘m Ä‘á»™t xuáº¥t (test cáº£nh bÃ¡o Ä‘á» Lá»… tÃ¢n)",
+      resolvedByReceptionist: false,
+    },
+  });
+
+  // 11. Bá»‡nh Ã¡n S.O.A.P:
+  //     - 1 bá»‡nh Ã¡n cá»§a thÃº cÆ°ng DECEASED cÃ³ ngÃ y tÃ¡i khÃ¡m trong tÆ°Æ¡ng lai (test khÃ´ng gá»­i nháº¯c lá»‹ch)
+  await prisma.medicalRecord.create({
+    data: {
+      recordCode: "REC-DECEASED-01",
+      doctorId: doctor1.id,
+      customerId: customerA.id,
+      petId: petDeceasedA.id,
+      subjective: "KhÃ¡m Ä‘á»‹nh ká»³ trÆ°á»›c Ä‘Ã¢y",
+      objective: "ThÃ¢n nhiá»‡t 38.5",
+      assessment: "Theo dÃµi thÃªm",
+      plan: "Háº¹n tÃ¡i khÃ¡m",
+      followUpDate: addDays(now, 1),
+      followUpNote: "TÃ¡i khÃ¡m (nhÆ°ng bÃ© Ä‘Ã£ máº¥t)",
+      status: "LOCKED",
+      isLocked: true,
+      lockedAt: addDays(now, -2),
+    },
+  });
+
+  //     - 1 bá»‡nh Ã¡n Ä‘ang á»Ÿ quáº§y POS (SENT_TO_POS) kÃ¨m HÃ³a Ä‘Æ¡n PENDING
+  const pendingRec = await prisma.medicalRecord.create({
+    data: {
+      recordCode: "REC-PENDING-01",
+      doctorId: doctor1.id,
+      customerId: customerA.id,
+      petId: petDogA.id,
+      subjective: "BÃ© ho nháº¹ 2 ngÃ y",
+      objective: "ThÃ¢n nhiá»‡t 38.7Â°C, cÃ¢n náº·ng 4.5kg",
+      weightKg: "4.5",
+      temperatureC: "38.7",
+      heartRate: "110",
+      respiratoryRate: "24",
+      assessment: "ViÃªm Ä‘Æ°á»ng hÃ´ háº¥p trÃªn nháº¹",
+      plan: "Uá»‘ng khÃ¡ng sinh Amox-Clav 5 ngÃ y",
+      followUpDate: addDays(now, 2),
+      followUpNote: "Kiá»ƒm tra láº¡i hÃ´ háº¥p",
+      status: "SENT_TO_POS",
+      isLocked: false,
+    },
+  });
+
+  await prisma.invoice.create({
+    data: {
+      invoiceCode: "INV-PENDING-01",
+      type: "CLINIC",
+      medicalRecordId: pendingRec.id,
+      customerId: customerA.id,
+      petSummary: "BÃ´ng (ChÃ³ Poodle)",
+      doctorId: doctor1.id,
+      subtotal: 150000 + 25000 * 2,
+      totalAmount: 200000,
+      status: "PENDING",
+      items: {
+        create: [
+          {
+            itemType: "SERVICE",
+            serviceId: svcMed30.id,
+            name: svcMed30.name,
+            category: "MEDICAL",
+            unit: "Láº§n",
+            quantity: 1,
+            unitPrice: 150000,
+            totalPrice: 150000,
+            addedByRole: "DOCTOR",
+          },
+          {
+            itemType: "MEDICINE",
+            productId: prodTwoBatches.id,
+            name: prodTwoBatches.name,
+            category: "MEDICINE",
+            unit: "ViÃªn",
+            quantity: 2,
+            unitPrice: 25000,
+            totalPrice: 50000,
+            dosageInstruction: "SÃ¡ng 1 viÃªn, chiá»u 1 viÃªn sau Äƒn",
+            addedByRole: "DOCTOR",
+          },
+        ],
+      },
+    },
+  });
+
+  // 12. Má»™t hÃ³a Ä‘Æ¡n ÄÃƒ THANH TOÃN (PAID) cÃ³ sáº£n pháº©m Shop sá»‘ lÆ°á»£ng 3 (test tráº£ hÃ ng tá»«ng pháº§n & há»§y)
+  // LÆ°u Ã½: Táº¡o batch Ä‘Ã£ trá»« 3 hoáº·c giá»¯ batch riÃªng Ä‘á»ƒ tráº£ hÃ ng khÃ´ng bá»‹ lá»—i
+  const paidShopBatch = await prisma.inventoryBatch.findFirst({
+    where: { productId: prodShopNormal.id },
+  });
+  const paidInv = await prisma.invoice.create({
+    data: {
+      invoiceCode: "INV-PAID-SHOP3",
+      type: "RETAIL",
+      customerId: customerA.id,
+      petSummary: "Mua láº» táº¡i quáº§y",
+      cashierId: receptionist.id,
+      subtotal: 320000 * 3,
+      totalAmount: 960000,
+      paymentMethod: "CASH",
+      cashReceived: 1000000,
+      cashChange: 40000,
+      status: "PAID",
+      paidAt: now,
+      items: {
+        create: [
+          {
+            itemType: "SHOP_PRODUCT",
+            productId: prodShopNormal.id,
+            name: prodShopNormal.name,
+            category: "SHOP",
+            unit: "TÃºi",
+            quantity: 3,
+            returnedQuantity: 0,
+            unitPrice: 320000,
+            totalPrice: 960000,
+            addedByRole: "RECEPTIONIST",
+          },
+        ],
+      },
+    },
+  });
+
+  if (paidShopBatch) {
+    await prisma.stockTransaction.create({
+      data: {
+        productId: prodShopNormal.id,
+        batchId: paidShopBatch.id,
+        type: "SALE_DEDUCT",
+        quantityChange: -3,
+        referenceId: paidInv.id,
+        note: `Xuáº¥t bÃ¡n theo hÃ³a Ä‘Æ¡n ${paidInv.invoiceCode}`,
+        createdById: receptionist.id,
+        createdByName: receptionist.fullName,
+      },
+    });
+  }
+
+  return {
+    todayStr,
+    futureDateStr,
+    bookingLate25Id: bookingLate25.id,
+    bookingFutureId: bookingFuture.id,
+    pendingInvoiceCode: "INV-PENDING-01",
+    paidInvoiceCode: "INV-PAID-SHOP3",
+  };
+}
+
+
+=== FILE: src\app\dat-lich\page.tsx ===
+import React from "react";
+import { prisma } from "@/lib/prisma";
+import { getSession } from "@/lib/auth";
+import { StickyHeader } from "@/components/StickyHeader";
+import { BookingClient } from "@/components/booking/BookingClient";
+
+export const dynamic = "force-dynamic";
+
+export default async function BookingPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ service?: string }>;
+}) {
+  const [session, sp] = await Promise.all([getSession(), searchParams]);
+
+  const [services, doctors, customerPets, customerInfo] = await Promise.all([
+    prisma.service.findMany({
+      where: { isActive: true },
+      orderBy: { sortOrder: "asc" },
+    }),
+    prisma.user.findMany({
+      where: { role: "DOCTOR", isActive: true },
+      select: {
+        id: true,
+        fullName: true,
+        title: true,
+        specialty: true,
+        workStatus: true,
+      },
+      orderBy: { fullName: "asc" },
+    }),
+    session
+      ? prisma.pet.findMany({
+          where: { ownerId: session.userId, status: "ALIVE" },
+          orderBy: { createdAt: "asc" },
+        })
+      : Promise.resolve([]),
+    session
+      ? prisma.user.findUnique({
+          where: { id: session.userId },
+          select: { fullName: true, phone: true, email: true },
+        })
+      : Promise.resolve(null),
+  ]);
+
+  const initialServiceId =
+    sp.service && services.some((s) => s.id === sp.service)
+      ? sp.service
+      : undefined;
+
+  return (
+    <div className="min-h-screen bg-[#FAF9F6] text-[#132A2E]">
+      <StickyHeader session={session} />
+      <main className="mx-auto max-w-[1380px] px-8 py-10">
+        <BookingClient
+          session={session}
+          customerInfo={customerInfo}
+          customerPets={customerPets.map((p) => ({
+            id: p.id,
+            name: p.name,
+            species: p.species,
+            breed: p.breed,
+          }))}
+          services={services.map((s) => ({
+            id: s.id,
+            name: s.name,
+            category: s.category,
+            price: s.price,
+            durationMinutes: s.durationMinutes,
+          }))}
+          doctors={doctors}
+          initialServiceId={initialServiceId}
+        />
+      </main>
+    </div>
+  );
+}
+
+
+=== FILE: src\app\tai-khoan\page.tsx ===
+import React from "react";
+import { redirect } from "next/navigation";
+import { getSession } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { RolePortalShell } from "@/components/RolePortalShell";
+import { CustomerPortalClient } from "@/components/customer/CustomerPortalClient";
+
+export const dynamic = "force-dynamic";
+
+export default async function CustomerPortalPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ notice?: string }>;
+}) {
+  const session = await getSession();
+  if (!session) {
+    redirect("/dang-nhap?redirect=/tai-khoan");
+  }
+
+  const sp = await searchParams;
+  const [user, services, doctors] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: session.userId },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        phone: true,
+        address: true,
+      },
+    }),
+    prisma.service.findMany({
+      where: { isActive: true },
+      orderBy: { sortOrder: "asc" },
+      select: {
+        id: true,
+        name: true,
+        category: true,
+        price: true,
+        durationMinutes: true,
+      },
+    }),
+    prisma.user.findMany({
+      where: { role: "DOCTOR", isActive: true },
+      orderBy: { fullName: "asc" },
+      select: {
+        id: true,
+        fullName: true,
+        title: true,
+        specialty: true,
+      },
+    }),
+  ]);
+
+  if (!user) {
+    redirect("/dang-nhap");
+  }
+
+  return (
+    <RolePortalShell
+      session={session}
+      pageTitle="Khu vá»±c KhÃ¡ch hÃ ng & Há»“ sÆ¡ ThÃº cÆ°ng"
+      pageSubtitle="Quáº£n lÃ½ thÃ´ng tin cÃ¡ nhÃ¢n, sá»• sá»©c khá»e tá»«ng thÃº cÆ°ng, Ä‘áº·t lá»‹ch khÃ¡m/spa trá»±c tiáº¿p vÃ  xem lá»‹ch sá»­ bá»‡nh Ã¡n S.O.A.P."
+      notice={sp.notice}
+    >
+      <CustomerPortalClient
+        initialProfile={user}
+        services={services}
+        doctors={doctors}
+      />
+    </RolePortalShell>
+  );
+}
+
+
+=== FILE: src\app\tra-cuu\page.tsx ===
+import React from "react";
+import { getSession } from "@/lib/auth";
+import { StickyHeader } from "@/components/StickyHeader";
+import { LookupClient } from "@/components/booking/LookupClient";
+
+export const dynamic = "force-dynamic";
+
+export default async function LookupPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ code?: string }>;
+}) {
+  const [session, sp] = await Promise.all([getSession(), searchParams]);
+
+  return (
+    <div className="min-h-screen bg-[#FAF9F6] text-[#132A2E]">
+      <StickyHeader session={session} />
+      <main className="mx-auto max-w-[960px] px-8 py-12">
+        <LookupClient initialCode={sp.code || ""} />
+      </main>
+    </div>
+  );
+}
+
